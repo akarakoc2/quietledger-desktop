@@ -1,16 +1,16 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
+
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Web.Script.Serialization;
-using System.Windows.Forms;
+
 using Microsoft.Win32;
-using System.Windows.Forms.DataVisualization.Charting;
+
 
 namespace StudyTimer {
 public class SpanEntry { public DateTime StartUtc {get;set;} public DateTime EndUtc {get;set;} }
@@ -20,17 +20,52 @@ public class Session {
  public Session() { Id=Guid.NewGuid().ToString(); Subject="Study"; Notes=""; Spans=new List<SpanEntry>(); }
  public double Seconds {get { return Spans.Sum(s=>Math.Max(0,(s.EndUtc-s.StartUtc).TotalSeconds)); }}
 }
-public class State { public List<Session> Sessions {get;set;} public int X {get;set;} public int Y {get;set;} public bool Pinned {get;set;} public bool Compact {get;set;} public bool DarkMode {get;set;} public Dictionary<string,double> Goals {get;set;} public double DefaultGoalMinutes {get;set;} public List<Revision> Revisions {get;set;}
- public State() { Sessions=new List<Session>(); X=-1; Y=-1; Pinned=true; Goals=new Dictionary<string,double>(); Revisions=new List<Revision>(); }
+public class State {
+ public bool Pomodoro {get;set;}
+ public int FocusMinutes {get;set;}
+ public int ShortMinutes {get;set;}
+ public int LongMinutes {get;set;}
+ public int Rounds {get;set;}
+ public double FocusBase {get;set;}
+ public double RestSeconds {get;set;}
+ public List<Session> Sessions {get;set;} public int X {get;set;} public int Y {get;set;} public bool Pinned {get;set;} public bool Compact {get;set;} public bool DarkMode {get;set;} public Dictionary<string,double> Goals {get;set;} public double DefaultGoalMinutes {get;set;} public List<Revision> Revisions {get;set;}
+ public State() { FocusMinutes=25; ShortMinutes=5; LongMinutes=15; Sessions=new List<Session>(); X=-1; Y=-1; Pinned=true; Goals=new Dictionary<string,double>(); Revisions=new List<Revision>(); }
 }
 public class Store {
- public State Data; public string PathName; bool recovered; JavaScriptSerializer json=new JavaScriptSerializer {MaxJsonLength=int.MaxValue};
+ public const int MaxBytes=32*1024*1024;
+ public State Data;
+ public string PathName;
+ bool recovered;
+ readonly JavaScriptSerializer json=new JavaScriptSerializer {MaxJsonLength=MaxBytes,RecursionLimit=32};
  public Store(string path){PathName=System.IO.Path.GetFullPath(path);Data=new State();if(File.Exists(PathName)){try{Data=Read(PathName);return;}catch(InvalidDataException){if(!File.Exists(PathName+".bak"))throw;Data=Read(PathName+".bak");File.Copy(PathName,PathName+".damaged-"+DateTime.UtcNow.ToString("yyyyMMddHHmmssfff")+"-"+Guid.NewGuid().ToString("N"));recovered=true;}}else if(File.Exists(PathName+".bak")){Data=Read(PathName+".bak");recovered=true;}}
- State Read(string path){State state;try{state=json.Deserialize<State>(File.ReadAllText(path));}catch(ArgumentException ex){throw new InvalidDataException("The study data is not valid JSON.",ex);}catch(InvalidOperationException ex){throw new InvalidDataException("The study data could not be read.",ex);}Validate(state);return state;}
+ State Read(string path){
+    State state;
+    using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)){
+        // A size limit must never cause an older backup to silently replace a large journal.
+        if(file.Length>MaxBytes)throw new IOException("Journal exceeds the 32 MiB limit. The file has been left intact.");
+        using(var reader=new StreamReader(file,Encoding.UTF8,true)){
+            try{state=json.Deserialize<State>(reader.ReadToEnd());}catch(ArgumentException ex){throw new InvalidDataException("The study data is not valid JSON.",ex);}catch(InvalidOperationException ex){throw new InvalidDataException("The study data could not be read.",ex);}
+        }
+    }
+    Validate(state);return state;
+ }
  public static void Validate(State state){if(state==null||state.Sessions==null||state.Goals==null||state.Revisions==null)throw new InvalidDataException("Study data is missing a required collection.");var ids=new HashSet<string>();foreach(var session in state.Sessions){ValidateSession(session);if(!ids.Add(session.Id))throw new InvalidDataException("Duplicate session identifier.");}if(!ValidGoal(state.DefaultGoalMinutes)||state.Goals.Any(x=>!ValidGoal(x.Value)))throw new InvalidDataException("Invalid study goal.");foreach(var revision in state.Revisions){if(revision==null||string.IsNullOrWhiteSpace(revision.SessionId))throw new InvalidDataException("Invalid session revision.");if(revision.Before!=null)ValidateSession(revision.Before);}}
  static bool ValidGoal(double minutes){return !double.IsNaN(minutes)&&!double.IsInfinity(minutes)&&minutes>=0&&minutes<=1440;}
  static void ValidateSession(Session session){if(session==null||string.IsNullOrWhiteSpace(session.Id)||string.IsNullOrWhiteSpace(session.Subject)||session.Spans==null)throw new InvalidDataException("Invalid saved session.");foreach(var span in session.Spans)if(span==null||span.EndUtc<span.StartUtc)throw new InvalidDataException("Invalid saved study interval.");}
- public void Save(){Validate(Data);Directory.CreateDirectory(System.IO.Path.GetDirectoryName(PathName));var temp=PathName+".tmp";File.WriteAllText(temp,json.Serialize(Data),Encoding.UTF8);if(File.Exists(PathName))File.Replace(temp,PathName,recovered?null:PathName+".bak");else File.Move(temp,PathName);recovered=false;}
+ public void Save(){
+    Validate(Data);
+    string text=json.Serialize(Data);
+    if(Encoding.UTF8.GetByteCount(text)+3>MaxBytes)throw new IOException("Journal exceeds the 32 MiB limit.");
+    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(PathName));
+    string temp=PathName+"."+Guid.NewGuid().ToString("N")+".tmp";
+    using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+    using(var writer=new StreamWriter(stream,Encoding.UTF8))writer.Write(text);
+    try{
+        if(File.Exists(PathName))File.Replace(temp,PathName,recovered?null:PathName+".bak");
+        else File.Move(temp,PathName);
+        recovered=false;
+    }finally{if(File.Exists(temp))File.Delete(temp);}
+ }
 }
 
 public class DayTotal { public DateTime Day; public string Subject; public double Seconds; }
@@ -50,147 +85,17 @@ public static class Reports {
  }
  public static DateTime NextMidnightUtc(DateTime localDate,TimeZoneInfo zone){var next=DateTime.SpecifyKind(localDate.AddDays(1),DateTimeKind.Unspecified);while(zone.IsInvalidTime(next))next=next.AddMinutes(1);if(zone.IsAmbiguousTime(next))return DateTime.SpecifyKind(next-zone.GetAmbiguousTimeOffsets(next).Max(),DateTimeKind.Utc);return TimeZoneInfo.ConvertTimeToUtc(next,zone);}
  public static string Duration(double seconds) { var t=TimeSpan.FromSeconds(Math.Max(0,seconds)); return ((int)t.TotalHours).ToString("00")+":"+t.Minutes.ToString("00")+":"+t.Seconds.ToString("00"); }
- public static string SafeCsvSubject(string value){value=value??"";var trimmed=value.TrimStart();return (value.Length>0&&(char.IsControl(value[0])||(trimmed.Length>0&&"=+-@".Contains(trimmed[0]))))?"'"+value:value;}
+ public static string SafeCsvSubject(string value){
+    if(string.IsNullOrEmpty(value))return "";
+    foreach(char c in value){
+        if(char.IsControl(c))return "'"+value;
+        if(char.IsWhiteSpace(c)||char.GetUnicodeCategory(c)==UnicodeCategory.Format)continue;
+        if("=+-@＝＋－＠".IndexOf(c)>=0)return "'"+value;
+        break;
+    }
+    return value;
+ }
  public static string Csv(string value) {return "\""+(value??"").Replace("\"","\"\"")+"\"";}
-}
-public static class Visuals {
- public static System.Drawing.Drawing2D.GraphicsPath Rounded(RectangleF r,float radius){var p=new System.Drawing.Drawing2D.GraphicsPath();float d=Math.Min(radius*2,Math.Min(r.Width,r.Height));p.AddArc(r.X,r.Y,d,d,180,90);p.AddArc(r.Right-d,r.Y,d,d,270,90);p.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);p.AddArc(r.X,r.Bottom-d,d,d,90,90);p.CloseFigure();return p;}
- public static void Glyph(Graphics g,string glyph,RectangleF box,Color color){var saved=g.Save();g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;g.TranslateTransform(box.X,box.Y);g.ScaleTransform(box.Width/24f,box.Height/24f);using(var p=new Pen(color,1.8f)){p.StartCap=p.EndCap=System.Drawing.Drawing2D.LineCap.Round;p.LineJoin=System.Drawing.Drawing2D.LineJoin.Round;using(var brush=new SolidBrush(color)){
-  if(glyph=="play"){using(var path=new System.Drawing.Drawing2D.GraphicsPath()){path.AddLines(new[]{new PointF(8,5),new PointF(19,12),new PointF(8,19)});path.CloseFigure();g.FillPath(brush,path);}}
-  else if(glyph=="pause"){using(var a=Rounded(new RectangleF(6,5,4,14),1.3f))g.FillPath(brush,a);using(var a=Rounded(new RectangleF(14,5,4,14),1.3f))g.FillPath(brush,a);}
-  else if(glyph=="finish"){g.DrawLines(p,new[]{new PointF(5,12),new PointF(10,17),new PointF(19,7)});}
-  else if(glyph=="expand"){g.DrawLines(p,new[]{new PointF(6,9),new PointF(12,15),new PointF(18,9)});}
-  else if(glyph=="previous"){g.DrawLines(p,new[]{new PointF(15,6),new PointF(9,12),new PointF(15,18)});}
-  else if(glyph=="next"){g.DrawLines(p,new[]{new PointF(9,6),new PointF(15,12),new PointF(9,18)});}
-  else if(glyph=="compact"){g.DrawLines(p,new[]{new PointF(6,15),new PointF(12,9),new PointF(18,15)});}
-  else if(glyph=="theme"){g.DrawEllipse(p,5,5,14,14);g.FillPie(brush,5,5,14,14,90,180);}
-  else if(glyph=="hide"){g.DrawLine(p,6,12,18,12);}
-  else if(glyph=="report"){g.DrawLine(p,5,19,19,19);g.DrawLine(p,7,14,7,10);g.DrawLine(p,12,14,12,5);g.DrawLine(p,17,14,17,8);}
-  else if(glyph=="pin"){g.DrawLines(p,new[]{new PointF(9,4),new PointF(16,4),new PointF(16,10),new PointF(19,14),new PointF(6,14),new PointF(9,10),new PointF(9,4)});g.DrawLine(p,12,14,12,21);}
- }}g.Restore(saved);}
- public static Bitmap AppImage(int size){var b=new Bitmap(size,size);using(var g=Graphics.FromImage(b)){g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;g.ScaleTransform(size/128f,size/128f);using(var shape=Rounded(new RectangleF(1,1,126,126),29))using(var brush=new SolidBrush(Color.FromArgb(48,48,48)))g.FillPath(brush,shape);
-  using(var p=new Pen(Color.White,6)){p.StartCap=p.EndCap=System.Drawing.Drawing2D.LineCap.Round;p.LineJoin=System.Drawing.Drawing2D.LineJoin.Round;g.DrawEllipse(p,39,24,50,50);g.DrawLine(p,64,36,64,49);g.DrawLine(p,64,49,75,55);g.DrawLines(p,new[]{new PointF(26,78),new PointF(26,99),new PointF(49,99),new PointF(64,105),new PointF(79,99),new PointF(102,99),new PointF(102,78)});g.DrawLines(p,new[]{new PointF(26,78),new PointF(48,78),new PointF(64,85),new PointF(80,78),new PointF(102,78)});g.DrawLine(p,64,85,64,105);}
- }return b;}
- public static Icon AppIcon(){string file=System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"StudyTimer.ico");if(File.Exists(file))return new Icon(file);using(var image=AppImage(64)){IntPtr handle=image.GetHicon();try{return (Icon)Icon.FromHandle(handle).Clone();}finally{DestroyIcon(handle);}}}
- [DllImport("user32.dll")]static extern bool DestroyIcon(IntPtr handle);
- public static void ExportIcon(string folder){Directory.CreateDirectory(folder);int[] sizes={16,24,32,48,64,128,256};var images=new List<byte[]>();foreach(int size in sizes)using(var b=AppImage(size))using(var ms=new MemoryStream()){b.Save(ms,System.Drawing.Imaging.ImageFormat.Png);images.Add(ms.ToArray());if(size==256)b.Save(System.IO.Path.Combine(folder,"StudyTimer-icon.png"),System.Drawing.Imaging.ImageFormat.Png);}using(var fs=File.Create(System.IO.Path.Combine(folder,"StudyTimer.ico")))using(var writer=new BinaryWriter(fs)){writer.Write((ushort)0);writer.Write((ushort)1);writer.Write((ushort)sizes.Length);int offset=6+16*sizes.Length;for(int i=0;i<sizes.Length;i++){writer.Write((byte)(sizes[i]==256?0:sizes[i]));writer.Write((byte)(sizes[i]==256?0:sizes[i]));writer.Write((byte)0);writer.Write((byte)0);writer.Write((ushort)1);writer.Write((ushort)32);writer.Write(images[i].Length);writer.Write(offset);offset+=images[i].Length;}foreach(var bytes in images)writer.Write(bytes);}}
-}
-public class SoftButton:Button {
- public string Symbol; public bool IconOnly; public bool Primary; bool hovered,pressed;
- public static RectangleF CenteredIconBounds(Rectangle client,float size){return new RectangleF(client.Left+(client.Width-size)/2f,client.Top+(client.Height-size)/2f,size,size);}
- public SoftButton(){SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);}
- protected override void OnMouseEnter(EventArgs e){hovered=true;Invalidate();base.OnMouseEnter(e);}protected override void OnMouseLeave(EventArgs e){hovered=false;pressed=false;Invalidate();base.OnMouseLeave(e);}protected override void OnMouseDown(MouseEventArgs e){pressed=true;Invalidate();base.OnMouseDown(e);}protected override void OnMouseUp(MouseEventArgs e){pressed=false;Invalidate();base.OnMouseUp(e);}
- protected override void OnPaint(PaintEventArgs e){var g=e.Graphics;g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;g.Clear(Parent==null?Style.Bg:Parent.BackColor);var fill=BackColor;if(hovered&&Enabled)fill=pressed?ControlPaint.Dark(fill,.08f):ControlPaint.Light(fill,.08f);using(var path=Visuals.Rounded(new RectangleF(ClientRectangle.Left+.5f,ClientRectangle.Top+.5f,ClientSize.Width-1,ClientSize.Height-1),Math.Min(8,ClientSize.Height/2f))){using(var b=new SolidBrush(fill))g.FillPath(b,path);if(Focused&&ShowFocusCues)using(var p=new Pen(Style.Accent,1)){p.DashStyle=System.Drawing.Drawing2D.DashStyle.Dot;g.DrawPath(p,path);}}
-  var color=Enabled?ForeColor:Color.FromArgb(Style.Dark?90:170,Style.Dark?90:170,Style.Dark?90:170);string text=Text.Replace("▶","").Replace("Ⅱ","").Replace("✓","").Replace("↗","").Trim();string glyph=Symbol;if(Text.Contains("▶"))glyph="play";if(Text.Contains("Ⅱ"))glyph="pause";if(glyph==null&&Text.Contains("✓")&&Text.Contains("Finish"))glyph="finish";if(glyph==null&&Text.Contains("Reports"))glyph="report";if(glyph==null&&(Text.Contains("Pinned")||Text.Contains("Pin on")))glyph="pin";if(glyph==null&&Text=="—")glyph="hide";
-  if(IconOnly){float iconSize=Math.Min(20,Math.Min(ClientSize.Width,ClientSize.Height)-12);Visuals.Glyph(g,glyph,CenteredIconBounds(ClientRectangle,iconSize),color);}else if(glyph!=null){var measured=TextRenderer.MeasureText(text,Font,Size.Empty,TextFormatFlags.NoPadding);float groupWidth=18+7+measured.Width;float x=ClientRectangle.Left+Math.Max(5,(ClientSize.Width-groupWidth)/2f);Visuals.Glyph(g,glyph,new RectangleF(x,ClientRectangle.Top+(ClientSize.Height-18)/2f,18,18),color);TextRenderer.DrawText(g,text,Font,new Rectangle((int)Math.Round(x+25),ClientRectangle.Top,Math.Max(0,ClientRectangle.Right-(int)Math.Round(x+25)-5),ClientSize.Height),color,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPadding);}else TextRenderer.DrawText(g,text,Font,ClientRectangle,color,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine);
- }
-}
-
-public static class NativeFrame {
- [DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(IntPtr handle,int attribute,ref int value,int size);
- public static void Apply(Form form){if(!form.IsHandleCreated)return;try{int corner=2;DwmSetWindowAttribute(form.Handle,33,ref corner,4);int dark=Style.Dark?1:0;DwmSetWindowAttribute(form.Handle,20,ref dark,4);int border=Style.Dark?0x00464646:0x00DCDCDC;DwmSetWindowAttribute(form.Handle,34,ref border,4);}catch(DllNotFoundException){}catch(EntryPointNotFoundException){}}
-}
-public class ThemedForm:Form {
- protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);NativeFrame.Apply(this);}
- protected override void OnShown(EventArgs e){Style.Apply(this);base.OnShown(e);}
-}
-public class NeutralColors:ProfessionalColorTable {
- public override Color ToolStripDropDownBackground {get{return Style.Bg;}}
- public override Color ImageMarginGradientBegin {get{return Style.Bg;}}
- public override Color ImageMarginGradientMiddle {get{return Style.Bg;}}
- public override Color ImageMarginGradientEnd {get{return Style.Bg;}}
- public override Color MenuItemSelected {get{return Style.Panel;}}
- public override Color MenuItemBorder {get{return Style.Panel;}}
- public override Color MenuBorder {get{return Style.Border;}}
- public override Color SeparatorDark {get{return Style.Border;}}
-}
-public static class ThemePainting {
- public static void Apply(Control root){
-  root.BackColor=Style.Bg;root.ForeColor=Style.Text;
-  var label=root as Label;if(label!=null){label.BackColor=Color.Transparent;label.ForeColor=(string)label.Tag=="muted"?Style.Muted:Style.Text;}
-  var button=root as SoftButton;if(button!=null){button.BackColor=button.Primary?Style.Accent:Style.Panel;button.ForeColor=button.Primary?Style.OnAccent:Style.Text;}
-  if(root is TextBoxBase||root is ListBox||root is ComboBox||root is NumericUpDown)root.BackColor=Style.Panel;
-  var combo=root as ComboBox;if(combo!=null){combo.FlatStyle=FlatStyle.Flat;if(combo.DropDownStyle==ComboBoxStyle.DropDownList){combo.DrawMode=DrawMode.OwnerDrawFixed;combo.DrawItem-=DrawCombo;combo.DrawItem+=DrawCombo;}}
-  var tabs=root as TabControl;if(tabs!=null){tabs.DrawMode=TabDrawMode.OwnerDrawFixed;tabs.DrawItem-=DrawTab;tabs.DrawItem+=DrawTab;}
-  var grid=root as DataGridView;if(grid!=null){grid.BackgroundColor=Style.Bg;grid.GridColor=Style.Border;grid.ColumnHeadersDefaultCellStyle.BackColor=Style.Bg;grid.ColumnHeadersDefaultCellStyle.ForeColor=Style.Muted;grid.DefaultCellStyle.BackColor=Style.Bg;grid.DefaultCellStyle.ForeColor=Style.Text;grid.DefaultCellStyle.SelectionBackColor=Style.Panel;grid.DefaultCellStyle.SelectionForeColor=Style.Text;}
-  var chart=root as Chart;if(chart!=null){chart.BackColor=Style.Bg;foreach(var area in chart.ChartAreas){area.BackColor=Style.Bg;foreach(var axis in new[]{area.AxisX,area.AxisY}){axis.LabelStyle.ForeColor=Style.Muted;axis.TitleForeColor=Style.Muted;axis.LineColor=Style.Border;axis.MajorGrid.LineColor=Style.Border;}}foreach(var series in chart.Series)series.Color=Style.Accent;}
-  foreach(Control child in root.Controls)Apply(child);
-  if(root.ContextMenuStrip!=null){var menu=root.ContextMenuStrip;menu.Renderer=new ToolStripProfessionalRenderer(new NeutralColors());menu.BackColor=Style.Bg;menu.ForeColor=Style.Text;foreach(ToolStripItem item in menu.Items){item.BackColor=Style.Bg;item.ForeColor=Style.Text;}}
-  var form=root as Form;if(form!=null)NativeFrame.Apply(form);root.Invalidate();
- }
- static void DrawCombo(object sender,DrawItemEventArgs e){var combo=(ComboBox)sender;using(var brush=new SolidBrush(Style.Panel))e.Graphics.FillRectangle(brush,e.Bounds);string value=e.Index>=0?combo.GetItemText(combo.Items[e.Index]):combo.Text;TextRenderer.DrawText(e.Graphics,value,combo.Font,Rectangle.Inflate(e.Bounds,-4,0),Style.Text,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis);if((e.State&DrawItemState.Focus)!=0)e.DrawFocusRectangle();}
- static void DrawTab(object sender,DrawItemEventArgs e){var tabs=(TabControl)sender;using(var b=new SolidBrush(e.Index==tabs.SelectedIndex?Style.Panel:Style.Bg))e.Graphics.FillRectangle(b,e.Bounds);TextRenderer.DrawText(e.Graphics,tabs.TabPages[e.Index].Text,tabs.Font,e.Bounds,Style.Text,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);}
-}
-
-public static class Style {
- public static bool Dark; public static Color Bg=Color.FromArgb(250,250,250), Panel=Color.FromArgb(237,237,237), Text=Color.FromArgb(32,32,32), Muted=Color.FromArgb(110,110,110), Accent=Color.FromArgb(40,40,40), OnAccent=Color.White, Border=Color.FromArgb(220,220,220);
- public static void Set(bool dark){Dark=dark;Bg=dark?Color.FromArgb(28,28,28):Color.FromArgb(250,250,250);Panel=dark?Color.FromArgb(45,45,45):Color.FromArgb(237,237,237);Text=dark?Color.FromArgb(238,238,238):Color.FromArgb(32,32,32);Muted=dark?Color.FromArgb(160,160,160):Color.FromArgb(110,110,110);Accent=dark?Color.FromArgb(225,225,225):Color.FromArgb(40,40,40);OnAccent=dark?Color.FromArgb(25,25,25):Color.White;Border=dark?Color.FromArgb(62,62,62):Color.FromArgb(220,220,220);}
- public static void Apply(Control control){ThemePainting.Apply(control);}
- public static Label Label(string text,int x,int y,int w,int h,float size,Color color) {return new Label {Tag=color==Muted?"muted":"normal",Text=text,Location=new Point(x,y),Size=new Size(w,h),Font=new Font("Segoe UI",size),ForeColor=color,BackColor=Color.Transparent};}
- public static Button Button(string text,int x,int y,int w,int h) { var b=new SoftButton {Text=text,Location=new Point(x,y),Size=new Size(w,h),FlatStyle=FlatStyle.Flat,BackColor=Panel,ForeColor=Text,Font=new Font("Segoe UI",10),Cursor=Cursors.Hand}; b.FlatAppearance.BorderSize=0; return b; }
-}
-public class Widget:ThemedForm {
- Store store; Session current; SpanEntry active; Stopwatch watch=new Stopwatch(); DateTime anchor; double lastTick;
- Label clock,status,today,goalLabel,subjectReadout; GoalBar widgetGoal; ComboBox subject; Button toggle,pin,finish; SoftButton compactButton,themeButton,hideButton; PictureBox logo; List<Control> expandedControls; ToolTip tips=new ToolTip(); NotifyIcon tray; Timer timer; bool quitting; ReportForm report; Control dragSource; Point dragStartCursor,dragStartLocation; bool dragMoved;
- [DllImport("user32.dll")] static extern bool ReleaseCapture();
- [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd,int msg,int w, int l);
- public Widget(Store s) {
-  store=s; Style.Set(s.Data.DarkMode); Icon=Visuals.AppIcon(); DoubleBuffered=true; Text="QuietLedger"; FormBorderStyle=FormBorderStyle.None; Size=new Size(344,346); BackColor=Style.Bg; ForeColor=Style.Text; Font=new Font("Segoe UI",10); AutoScaleMode=AutoScaleMode.None;
-  TopMost=s.Data.Pinned; ShowInTaskbar=true; StartPosition=FormStartPosition.Manual;
-  var area=Screen.PrimaryScreen.WorkingArea; Location=new Point(area.Right-Width-24,area.Top+24);
-  if(s.Data.X>=0 && Screen.AllScreens.Any(sc=>sc.WorkingArea.IntersectsWith(new Rectangle(s.Data.X,s.Data.Y,Width,Height)))) Location=new Point(s.Data.X,s.Data.Y);
-  logo=new PictureBox {Left=18,Top=12,Width=24,Height=24,SizeMode=PictureBoxSizeMode.Zoom,Image=Visuals.AppImage(64),Cursor=Cursors.SizeAll,AccessibleName="Move timer",AccessibleDescription="Drag this handle to move the timer"};Controls.Add(logo);logo.Paint+=PaintGrip;var title=Style.Label("Study timer",50,12,150,24,10,Style.Accent);title.TextAlign=ContentAlignment.MiddleLeft;title.Cursor=Cursors.SizeAll;Controls.Add(title);AttachDragSurface(this);AttachDragSurface(logo);AttachDragSurface(title);
-  themeButton=(SoftButton)Style.Button("Theme",216,8,32,32);themeButton.IconOnly=true;themeButton.Symbol="theme";themeButton.Click+=(o,e)=>SetTheme(!store.Data.DarkMode);Controls.Add(themeButton);tips.SetToolTip(themeButton,"Switch light / dark mode");hideButton=(SoftButton)Style.Button("Hide",296,8,32,32);hideButton.IconOnly=true;hideButton.Symbol="hide";hideButton.AccessibleName="Hide timer";hideButton.Click+=(o,e)=>HideWidget();Controls.Add(hideButton);tips.SetToolTip(hideButton,"Hide timer · restore from tray");
-  Controls.Add(Style.Label("SUBJECT",18,48,100,18,8,Style.Muted));
-  subject=new ComboBox {Location=new Point(18,69),Size=new Size(308,28),BackColor=Style.Panel,ForeColor=Style.Text,FlatStyle=FlatStyle.Flat,MaxLength=100};
-  foreach(var name in s.Data.Sessions.Select(x=>x.Subject).Concat(new[]{"Study"}).Distinct().OrderBy(x=>x)) subject.Items.Add(name);
-  subject.Text="Study"; Controls.Add(subject);subjectReadout=Style.Label("Study",18,69,308,28,10,Style.Text);subjectReadout.Padding=new Padding(7,3,0,0);subjectReadout.Visible=false;Controls.Add(subjectReadout);
-  clock=Style.Label("00:00:00",14,103,314,57,32,Style.Text); clock.TextAlign=ContentAlignment.MiddleCenter; Controls.Add(clock);
-  status=Style.Label("Ready when you are",18,164,310,22,9,Style.Muted); status.TextAlign=ContentAlignment.MiddleCenter; Controls.Add(status);
-  toggle=Style.Button("▶  Start",18,195,147,39); ((SoftButton)toggle).Primary=true;toggle.BackColor=Style.Accent;toggle.ForeColor=Style.OnAccent; toggle.Click+=(o,e)=>Toggle(); Controls.Add(toggle);
-  finish=Style.Button("✓  Finish",175,195,151,39); finish.Click+=(o,e)=>Finish(); Controls.Add(finish);
-  var reports=Style.Button("Reports",18,241,106,28); reports.Click+=(o,e)=>OpenReports(); Controls.Add(reports);
-  pin=Style.Button("",134,241,104,28); pin.Click+=(o,e)=>{TopMost=!TopMost;s.Data.Pinned=TopMost;UpdatePin();Save();}; Controls.Add(pin); UpdatePin();
-  today=Style.Label("",18,277,306,24,12,Style.Text); Controls.Add(today);widgetGoal=new GoalBar {Left=18,Top=307,Width=308};Controls.Add(widgetGoal);goalLabel=Style.Label("",18,320,308,20,9,Style.Muted);Controls.Add(goalLabel);
-  var menu=new ContextMenuStrip(); menu.Items.Add("Show timer",null,(o,e)=>ShowWidget()); menu.Items.Add("Start / pause",null,(o,e)=>Toggle()); menu.Items.Add("Finish session",null,(o,e)=>Finish()); menu.Items.Add("Reports",null,(o,e)=>OpenReports()); menu.Items.Add("Compact / expand",null,(o,e)=>SetCompact(!store.Data.Compact)); menu.Items.Add("Light / dark mode",null,(o,e)=>SetTheme(!store.Data.DarkMode)); menu.Items.Add(new ToolStripSeparator()); menu.Items.Add("Exit (pause and save)",null,(o,e)=>Quit());
-  ContextMenuStrip=menu;
-  tray=new NotifyIcon {Icon=Icon,Text="Study Timer — ready",Visible=true,ContextMenuStrip=menu}; tray.DoubleClick+=(o,e)=>ShowWidget();
-  current=s.Data.Sessions.LastOrDefault(x=>!x.Finished); if(current!=null){ subject.Text=current.Subject;subject.Enabled=false;status.Text="Restored paused • resume when ready";toggle.Text="▶  Resume"; }
-  timer=new Timer {Interval=1000};timer.Tick+=(o,e)=>Tick();timer.Start();
-  SystemEvents.PowerModeChanged+=PowerChanged; SystemEvents.SessionSwitch+=SessionChanged;
-  FormClosing+=(o,e)=>{if(!quitting && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;HideWidget();return;}Pause();Save();};
-  FormClosed+=(o,e)=>{timer.Stop();tray.Dispose();SystemEvents.PowerModeChanged-=PowerChanged;SystemEvents.SessionSwitch-=SessionChanged;};
-  LocationChanged+=(o,e)=>{s.Data.X=Left;s.Data.Y=Top;};
-  expandedControls=Controls.Cast<Control>().Where(c=>c!=toggle&&c!=finish&&c!=logo).ToList();compactButton=(SoftButton)Style.Button("Compact",256,8,32,32);compactButton.IconOnly=true;compactButton.Symbol="compact";compactButton.AccessibleName="Switch to compact controls";compactButton.Click+=(o,e)=>SetCompact(!store.Data.Compact);Controls.Add(compactButton);tips.SetToolTip(logo,"Drag the grip or empty background to move · right-click for options");SetCompact(s.Data.Compact);RefreshClock();
- }
- void PaintGrip(object sender,PaintEventArgs e){if(!store.Data.Compact)return;e.Graphics.Clear(Style.Bg);e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;float cx=logo.ClientSize.Width/2f,cy=logo.ClientSize.Height/2f;using(var brush=new SolidBrush(Style.Muted))for(int column=0;column<2;column++)for(int row=0;row<3;row++)e.Graphics.FillEllipse(brush,cx-3.5f+column*7-1.5f,cy-7+row*7-1.5f,3,3);}
- void AttachDragSurface(Control surface){surface.MouseDown+=BeginDrag;surface.MouseMove+=MoveDrag;surface.MouseUp+=EndDrag;surface.MouseCaptureChanged+=(o,e)=>{if(dragSource==surface&&!surface.Capture){dragSource=null;dragMoved=false;}};}
- void BeginDrag(object sender,MouseEventArgs e){if(e.Button!=MouseButtons.Left)return;dragSource=(Control)sender;dragStartCursor=Control.MousePosition;dragStartLocation=Location;dragMoved=false;dragSource.Capture=true;}
- void MoveDrag(object sender,MouseEventArgs e){if(dragSource!=(Control)sender||!dragSource.Capture)return;var point=Control.MousePosition;int dx=point.X-dragStartCursor.X,dy=point.Y-dragStartCursor.Y;if(!dragMoved&&Math.Abs(dx)<SystemInformation.DragSize.Width/2&&Math.Abs(dy)<SystemInformation.DragSize.Height/2)return;dragMoved=true;Location=new Point(dragStartLocation.X+dx,dragStartLocation.Y+dy);}
- void EndDrag(object sender,MouseEventArgs e){if(e.Button!=MouseButtons.Left||dragSource!=(Control)sender)return;bool moved=dragMoved;var source=dragSource;dragSource=null;dragMoved=false;source.Capture=false;if(moved){var area=Screen.FromRectangle(Bounds).WorkingArea;Location=new Point(Math.Max(area.Left,Math.Min(Left,area.Right-Width)),Math.Max(area.Top,Math.Min(Top,area.Bottom-Height)));Save();}}
- protected override void OnClientSizeChanged(EventArgs e){base.OnClientSizeChanged(e);if(expandedControls!=null&&compactButton!=null)LayoutWidgetControls();}
- void LayoutWidgetControls(){if(compactButton==null)return;if(store.Data.Compact){int y=(ClientSize.Height-40)/2;logo.SetBounds(12,y,24,40);toggle.SetBounds(48,y,40,40);finish.SetBounds(96,y,40,40);compactButton.SetBounds(144,y,40,40);}else{logo.SetBounds(18,12,24,24);int right=ClientRectangle.Right-16;hideButton.SetBounds(right-32,8,32,32);compactButton.SetBounds(right-72,8,32,32);themeButton.SetBounds(right-112,8,32,32);int buttonWidth=(ClientSize.Width-46)/2;toggle.SetBounds(18,195,buttonWidth,40);finish.SetBounds(28+buttonWidth,195,buttonWidth,40);}}
- protected override CreateParams CreateParams {get{var cp=base.CreateParams;cp.Style|=0x00040000|0x00C00000;return cp;}}
- protected override void WndProc(ref Message message){if(message.Msg==0x83&&message.WParam!=IntPtr.Zero){message.Result=IntPtr.Zero;return;}base.WndProc(ref message);if(message.Msg==0x84){int hit=message.Result.ToInt32();if(hit>=10&&hit<=17)message.Result=new IntPtr(1);}}
- public void SetTheme(bool dark){store.Data.DarkMode=dark;Style.Set(dark);foreach(Form form in Application.OpenForms)Style.Apply(form);themeButton.AccessibleName=dark?"Switch to light mode":"Switch to dark mode";Save();}
- public void SetCompact(bool compact){if(expandedControls==null)return;store.Data.Compact=compact;SuspendLayout();foreach(var c in expandedControls)c.Visible=!compact;((SoftButton)toggle).IconOnly=compact;((SoftButton)finish).IconOnly=compact;Size=compact?new Size(196,64):new Size(344,350);LayoutWidgetControls();logo.Invalidate();compactButton.Symbol=compact?"expand":"compact";compactButton.Text=compact?"Expand":"Compact";compactButton.AccessibleName=compact?"Expand timer and show elapsed time":"Hide time and show compact controls";tips.SetToolTip(compactButton,compact?"Expand timer":"Compact controls · hide elapsed time");tips.SetToolTip(finish,"Finish and save session");var area=Screen.FromControl(this).WorkingArea;Location=new Point(Math.Max(area.Left,Math.Min(Left,area.Right-Width)),Math.Max(area.Top,Math.Min(Top,area.Bottom-Height)));ResumeLayout();NativeFrame.Apply(this);Invalidate(true);RefreshClock();Save();}
- public void Quit(){Pause();if(!Save())return;quitting=true;Close();}
- void UpdatePin(){pin.Text=TopMost?"Pinned ✓":"Pin on top";}
- bool Save(){try{store.Save();return true;}catch(Exception e){if(active!=null){active=null;watch.Stop();toggle.Text="▶  Resume";} status.Text="Save failed • timer paused";MessageBox.Show(this,"Could not save study data. Keep the app open and free disk space or check the folder.\n\n"+e.Message,"Study Timer",MessageBoxButtons.OK,MessageBoxIcon.Error);return false;}}
- public void Toggle(){if(active!=null){Pause();Save();return;} if(current==null){var name=subject.Text.Trim();if(name.Length==0){subject.Focus();return;} current=new Session {Subject=name};store.Data.Sessions.Add(current);if(!subject.Items.Contains(name))subject.Items.Add(name);subject.Enabled=false;}
-  anchor=DateTime.UtcNow;active=new SpanEntry {StartUtc=anchor,EndUtc=anchor};current.Spans.Add(active);watch.Restart();lastTick=0;toggle.Text="Ⅱ  Pause";status.Text="Studying • saved automatically"; Save(); RefreshClock();
- }
- void Checkpoint(){if(active==null)return;var elapsed=watch.Elapsed.TotalSeconds; if(elapsed-lastTick>5){PauseWithoutCheckpoint("Paused after inactivity / sleep");return;} active.EndUtc=anchor.AddSeconds(elapsed);lastTick=elapsed;}
- void PauseWithoutCheckpoint(string message){active=null;watch.Stop();toggle.Text="▶  Resume";status.Text=message;RefreshClock();}
- void Pause(){if(active==null)return;Checkpoint();PauseWithoutCheckpoint("Paused • breaks are excluded");}
- void Tick(){Checkpoint();if(active!=null)Save();RefreshClock();}
- void RefreshClock(){subject.Visible=current==null&&!store.Data.Compact;subjectReadout.Visible=current!=null&&!store.Data.Compact;if(current!=null)subjectReadout.Text=current.Subject;subjectReadout.BackColor=Style.Panel;finish.Enabled=current!=null;tips.SetToolTip(toggle,active!=null?"Pause study":current==null?"Start study":"Resume study");toggle.AccessibleName=active!=null?"Pause study":current==null?"Start study":"Resume study";clock.Text=Reports.Duration(current==null?0:current.Seconds);var sum=Reports.Split(store.Data.Sessions,TimeZoneInfo.Local).Where(x=>x.Day==DateTime.Today).Sum(x=>x.Seconds);if(current!=null&&!subject.Enabled)subject.Text=current.Subject;double minutes=Editing.Goal(store.Data,DateTime.Today);today.Text="Today  "+Editing.Human(sum)+(minutes>0?" / "+Editing.Human(minutes*60):"");widgetGoal.Fraction=minutes>0?sum/(minutes*60):0;widgetGoal.Invalidate();goalLabel.Text=minutes<=0?"Set a daily goal in the study journal":sum>=minutes*60?"Daily goal reached":"All subjects · "+Editing.Human(minutes*60-sum)+" remaining";tray.Text=(active!=null?"Studying ":"Paused ")+(current==null?"Study Timer":current.Subject.Substring(0,Math.Min(25,current.Subject.Length))+(store.Data.Compact?"":" "+clock.Text));}
- void Finish(){if(current==null)return;Pause();current.Finished=true;if(!Save()){current.Finished=false;return;}current=null;subject.Enabled=true;toggle.Text="▶  Start";status.Text="Session saved • nice work";RefreshClock();if(report!=null&&!report.IsDisposed)report.RefreshData();}
- void HideWidget(){Save();Hide();tray.ShowBalloonTip(1800,"Study Timer",active!=null?"Still tracking. Double-click the tray icon to reopen.":"Double-click the tray icon to reopen.",ToolTipIcon.Info);}
- public void ShowWidget(){Show();WindowState=FormWindowState.Normal;Activate();}
- void OpenReports(){Checkpoint();Save();if(report==null||report.IsDisposed){report=new ReportForm(store,()=>{Pause();Save();});report.FormClosed+=(o,e)=>{if(!quitting)ShowWidget();};}Hide();report.Show();report.Activate();report.RefreshData();}
- void PowerChanged(object sender,PowerModeChangedEventArgs e){if(e.Mode==PowerModes.Suspend)BeginInvoke((Action)(()=>{Pause();Save();}));}
- void SessionChanged(object sender,SessionSwitchEventArgs e){if(e.Reason==SessionSwitchReason.SessionLock)BeginInvoke((Action)(()=>{Pause();Save();}));}
 }
 public class Revision { public string SessionId {get;set;} public Session Before {get;set;} public DateTime ChangedUtc {get;set;} }
 public static class Editing {
@@ -210,149 +115,91 @@ public static class Editing {
  public static double Goal(State state,DateTime date){double minutes;return state.Goals.TryGetValue(date.ToString("yyyy-MM-dd"),out minutes)?minutes:state.DefaultGoalMinutes;}
  public static string Human(double seconds){if(seconds>0&&seconds<60)return ((int)seconds)+"s";int minutes=(int)Math.Floor(Math.Max(0,seconds)/60);return minutes>=60?(minutes/60)+"h "+(minutes%60).ToString("00")+"m":minutes+"m";}
 }
-public class GoalBar:Control {
- public double Fraction;
- public GoalBar(){DoubleBuffered=true;Height=6;}
- protected override void OnPaint(PaintEventArgs e){e.Graphics.Clear(Style.Panel);using(var b=new SolidBrush(Style.Accent))e.Graphics.FillRectangle(b,0,0,(int)(Width*Math.Min(1,Math.Max(0,Fraction))),Height);}
+public static class ReportForm { public static DateTime[] PeriodBounds(int kind,DateTime anchor){var a=anchor.Date;var b=a;if(kind==1){a=a.AddDays(-((7+(int)a.DayOfWeek-1)%7));b=a.AddDays(6);}if(kind==2){a=new DateTime(a.Year,a.Month,1);b=a.AddMonths(1).AddDays(-1);}if(kind==3){a=new DateTime(a.Year,1,1);b=a.AddYears(1).AddDays(-1);}return new[]{a,b};}
 }
-public class SessionEditor:ThemedForm {
- public Session Result; Session draft; ComboBox subject; TextBox notes; ListBox intervals; DateTimePicker start,end; Label message; bool loading;
- public SessionEditor(Session session,IEnumerable<string> names){draft=Editing.Copy(session);Text="Edit study time";ClientSize=new Size(630,520);FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;StartPosition=FormStartPosition.CenterParent;BackColor=Style.Bg;Font=new Font("Segoe UI",10);
-  Controls.Add(Style.Label("Study session",24,18,560,36,22,Style.Text));Controls.Add(Style.Label("Dates and times are local. Gaps between intervals stay excluded.",24,60,580,30,10,Style.Muted));
-  Controls.Add(Style.Label("Subject",24,102,150,24,10,Style.Muted));subject=new ComboBox {Left=24,Top=128,Width=580,Text=draft.Subject,MaxLength=100};subject.Items.AddRange(names.Distinct().Cast<object>().ToArray());Controls.Add(subject);
-  intervals=new ListBox {Left=24,Top=174,Width=580,Height=100,BorderStyle=BorderStyle.FixedSingle,Font=new Font("Segoe UI",10)};Controls.Add(intervals);intervals.SelectedIndexChanged+=(o,e)=>LoadInterval();
-  start=Picker(24,310);end=Picker(322,310);Controls.Add(Style.Label("Start date & time",24,283,260,22,10,Style.Muted));Controls.Add(Style.Label("End date & time",322,283,260,22,10,Style.Muted));start.ValueChanged+=(o,e)=>UpdateInterval();end.ValueChanged+=(o,e)=>UpdateInterval();
-  var add=Style.Button("+ Add interval",24,350,142,32);add.Click+=(o,e)=>{var last=draft.Spans.LastOrDefault();var time=last==null?DateTime.UtcNow.AddHours(-1):last.EndUtc.AddMinutes(5);draft.Spans.Add(new SpanEntry {StartUtc=time,EndUtc=time.AddMinutes(25)});Fill(draft.Spans.Count-1);};Controls.Add(add);
-  var remove=Style.Button("Remove interval",177,350,154,32);remove.Click+=(o,e)=>{if(intervals.SelectedIndex>=0){draft.Spans.RemoveAt(intervals.SelectedIndex);Fill(0);}};Controls.Add(remove);
-  Controls.Add(Style.Label("Note",24,400,50,24,10,Style.Muted));notes=new TextBox {Left=80,Top=397,Width=524,Height=28,Text=draft.Notes,MaxLength=2000};Controls.Add(notes);var tip=new ToolTip();tip.SetToolTip(notes,"Optional session note");
-  message=Style.Label("",24,431,580,35,9,Style.Text);Controls.Add(message);
-  var cancel=Style.Button("Cancel",375,475,100,32);cancel.DialogResult=DialogResult.Cancel;Controls.Add(cancel);CancelButton=cancel;
-  var save=Style.Button("Save changes",486,475,118,32);((SoftButton)save).Primary=true;save.BackColor=Style.Accent;save.ForeColor=Style.OnAccent;save.Click+=(o,e)=>{try{UpdateInterval();if(!string.IsNullOrEmpty(message.Text))return;draft.Subject=subject.Text.Trim();draft.Notes=notes.Text;var error=Editing.Validate(draft,new Session[0]);if(error!=null){message.Text=error;return;}draft.Spans=draft.Spans.OrderBy(x=>x.StartUtc).ToList();Result=draft;DialogResult=DialogResult.OK;}catch(Exception ex){message.Text=ex.Message;}};Controls.Add(save);Fill(0);
- }
- DateTimePicker Picker(int x,int y){var p=new DateTimePicker {Left=x,Top=y,Width=282,Format=DateTimePickerFormat.Custom,CustomFormat="dd MMM yyyy  HH:mm:ss",ShowUpDown=false};Controls.Add(p);return p;}
- void Fill(int index){loading=true;intervals.Items.Clear();foreach(var s in draft.Spans)intervals.Items.Add(s.StartUtc.ToLocalTime().ToString("dd MMM  HH:mm")+"  →  "+s.EndUtc.ToLocalTime().ToString("dd MMM  HH:mm")+"     "+Editing.Human((s.EndUtc-s.StartUtc).TotalSeconds));loading=false;if(intervals.Items.Count>0)intervals.SelectedIndex=Math.Min(index,intervals.Items.Count-1);else{start.Enabled=false;end.Enabled=false;}}
- void LoadInterval(){if(loading||intervals.SelectedIndex<0)return;loading=true;var s=draft.Spans[intervals.SelectedIndex];start.Enabled=end.Enabled=true;start.Value=s.StartUtc.ToLocalTime();end.Value=s.EndUtc.ToLocalTime();message.Text="";loading=false;}
- void UpdateInterval(){if(loading||intervals.SelectedIndex<0)return;try{var s=draft.Spans[intervals.SelectedIndex];var newStart=Editing.PreserveOrConvertLocal(start.Value,s.StartUtc,TimeZoneInfo.Local);var newEnd=Editing.PreserveOrConvertLocal(end.Value,s.EndUtc,TimeZoneInfo.Local);s.StartUtc=newStart;s.EndUtc=newEnd;message.Text="";loading=true;int i=intervals.SelectedIndex;intervals.Items[i]=s.StartUtc.ToLocalTime().ToString("dd MMM  HH:mm")+"  →  "+s.EndUtc.ToLocalTime().ToString("dd MMM  HH:mm")+"     "+Editing.Human((s.EndUtc-s.StartUtc).TotalSeconds);loading=false;}catch(Exception ex){loading=false;message.Text=ex.Message;}}
-}
-public class ActivityCalendar:ThemedForm {
- Store store; ComboBox subject; NumericUpDown year; ActivityGrid grid; Label summary; TextBox details; Action<DateTime,string> openDay;
- public ActivityCalendar(Store data,int selectedYear,string selectedSubject,Action<DateTime,string> navigate){store=data;openDay=navigate;Text="Study activity";Icon=Visuals.AppIcon();ClientSize=new Size(1000,480);MinimumSize=new Size(980,490);StartPosition=FormStartPosition.CenterParent;Font=new Font("Segoe UI",10);BackColor=Style.Bg;
-  Controls.Add(Style.Label("Study activity",28,22,600,42,26,Style.Text));Controls.Add(Style.Label("One square per day. Hover for details; click to open that day in the journal.",30,68,920,24,10,Style.Muted));
-  Controls.Add(Style.Label("Year",30,98,105,20,9,Style.Muted));Controls.Add(Style.Label("Subject",155,98,240,20,9,Style.Muted));
-  year=new NumericUpDown {Left=30,Top=122,Width=105,Minimum=1900,Maximum=9998,Value=selectedYear};Controls.Add(year);subject=new ComboBox {Left=155,Top=122,Width=240,DropDownStyle=ComboBoxStyle.DropDownList};subject.Items.Add("All subjects");foreach(var name in store.Data.Sessions.Select(x=>x.Subject).Distinct().OrderBy(x=>x))subject.Items.Add(name);subject.SelectedItem=subject.Items.Contains(selectedSubject??"")?selectedSubject:"All subjects";Controls.Add(subject);
-  summary=Style.Label("",420,124,550,30,11,Style.Text);Controls.Add(summary);grid=new ActivityGrid {Left=28,Top=170,Width=940,Height=200,Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right};Controls.Add(grid);
-  details=new TextBox {Left=30,Top=385,Width=930,Height=76,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,BorderStyle=BorderStyle.None,BackColor=Style.Bg,ForeColor=Style.Text,Text="Hover over a day to see its hours and subjects."};details.Anchor=AnchorStyles.Bottom|AnchorStyles.Left|AnchorStyles.Right;Controls.Add(details);grid.DayHovered+=(day)=>details.Text=grid.Describe(day);grid.DayChosen+=(day)=>{if(day>DateTime.Today)return;openDay(day,(string)subject.SelectedItem);Close();};year.ValueChanged+=(o,e)=>Reload();subject.SelectedIndexChanged+=(o,e)=>Reload();Reload();
- }
- void Reload(){var rows=Reports.Split(store.Data.Sessions,TimeZoneInfo.Local).Where(x=>x.Day.Year==(int)year.Value&&(subject.SelectedIndex==0||x.Subject==(string)subject.SelectedItem)).ToList();grid.SetData((int)year.Value,rows);summary.Text=Editing.Human(rows.Sum(x=>x.Seconds))+" studied  ·  "+rows.Where(x=>x.Seconds>0).Select(x=>x.Day).Distinct().Count()+" active days";details.Text="Full calendar year · "+subject.SelectedItem+". Use arrow keys and Enter, or hover and click.";}
-}
-public class ActivityGrid:Control {
- public event Action<DateTime> DayHovered,DayChosen; int year; DateTime first,focused,hovered; Dictionary<DateTime,List<DayTotal>> totals=new Dictionary<DateTime,List<DayTotal>>(); ToolTip tip=new ToolTip {InitialDelay=200,ReshowDelay=100,AutoPopDelay=15000};
- public ActivityGrid(){DoubleBuffered=true;TabStop=true;AccessibleName="Study activity calendar. Arrow keys move between days; Enter opens a day.";SetStyle(ControlStyles.Selectable,true);}
- public void SetData(int value,IEnumerable<DayTotal> rows){year=value;var jan=new DateTime(year,1,1);first=jan.AddDays(-((7+(int)jan.DayOfWeek-1)%7));focused=year==DateTime.Today.Year?DateTime.Today:jan;hovered=DateTime.MinValue;totals=rows.GroupBy(x=>x.Day.Date).ToDictionary(x=>x.Key,x=>x.ToList());tip.SetToolTip(this,"");Invalidate();}
- public static int Shade(double seconds){return seconds<=0?0:seconds<3600?1:seconds<7200?2:seconds<14400?3:4;}
- public static string ExactTime(double seconds){return Reports.Duration(seconds)+" ("+(seconds/3600).ToString("0.##")+" h)";}
- public string Describe(DateTime day){if(day>DateTime.Today)return day.ToString("dddd, d MMMM yyyy")+" · Future day";List<DayTotal> entries;totals.TryGetValue(day.Date,out entries);double total=entries==null?0:entries.Sum(x=>x.Seconds);var text=day.ToString("dddd, d MMMM yyyy")+"  ·  "+ExactTime(total)+" studied";if(total<=0)return text+"\nNo study recorded.";return text+"\n"+string.Join("   ·   ",entries.GroupBy(x=>x.Subject).OrderByDescending(x=>x.Sum(y=>y.Seconds)).Select(x=>x.Key+": "+ExactTime(x.Sum(y=>y.Seconds))));}
- float Step {get{return Math.Min(17f,Math.Max(8f,(ClientSize.Width-55)/54f));}}
- public RectangleF Cell(DateTime date){int days=(date.Date-first).Days;return new RectangleF(42+(days/7)*Step,34+(days%7)*Step,Step-3,Step-3);}
- DateTime? Hit(Point p){int col=(int)Math.Floor((p.X-42)/Step),row=(int)Math.Floor((p.Y-34)/Step);if(col<0||row<0||row>6)return null;var day=first.AddDays(col*7+row);if(day.Year!=year||!Cell(day).Contains(p))return null;return day;}
- Color Fill(int level){int[] light={233,190,135,80,30};int[] dark={45,80,125,175,225};int n=(Style.Dark?dark:light)[level];return Color.FromArgb(n,n,n);}
- protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);var g=e.Graphics;g.Clear(Style.Bg);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-  for(int month=1;month<=12;month++){var day=new DateTime(year,month,1);var cell=Cell(day);TextRenderer.DrawText(g,day.ToString("MMM"),Font,new Point((int)cell.X,9),Style.Muted);}
-  foreach(int row in new[]{0,2,4})TextRenderer.DrawText(g,new[]{"Mon","Tue","Wed","Thu","Fri","Sat","Sun"}[row],Font,new Point(0,(int)(34+row*Step)),Style.Muted);
-  for(var day=new DateTime(year,1,1);day.Year==year;day=day.AddDays(1)){var rect=Cell(day);List<DayTotal> entries;totals.TryGetValue(day,out entries);int shade=Shade(entries==null?0:entries.Sum(x=>x.Seconds));using(var path=Visuals.Rounded(rect,2)){using(var brush=new SolidBrush(day>DateTime.Today?Style.Bg:Fill(shade)))g.FillPath(brush,path);if(day>DateTime.Today||day==DateTime.Today||day==hovered||(Focused&&day==focused))using(var pen=new Pen(day==hovered||(Focused&&day==focused)?Style.Text:Style.Border,day==hovered?1.5f:1))g.DrawPath(pen,path);}}
-  int y=(int)(34+7*Step+16);TextRenderer.DrawText(g,"Hours",Font,new Point(42,y),Style.Muted);string[] labels={"0","<1","1–2","2–4","4+"};for(int i=0;i<5;i++){int x=110+i*102;using(var b=new SolidBrush(Fill(i)))g.FillRectangle(b,x,y+3,12,12);TextRenderer.DrawText(g,labels[i],Font,new Point(x+18,y),Style.Muted);}TextRenderer.DrawText(g,"Future days are outlined",Font,new Point(650,y),Style.Muted);
- }
- protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);var day=Hit(e.Location);Cursor=day.HasValue&&day.Value<=DateTime.Today?Cursors.Hand:Cursors.Default;if(!day.HasValue){if(hovered!=DateTime.MinValue){hovered=DateTime.MinValue;tip.SetToolTip(this,"");Invalidate();}return;}if(hovered==day.Value)return;hovered=day.Value;tip.SetToolTip(this,Describe(hovered));if(DayHovered!=null)DayHovered(hovered);Invalidate();}
- protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hovered=DateTime.MinValue;tip.SetToolTip(this,"");Invalidate();}
- protected override void OnMouseClick(MouseEventArgs e){base.OnMouseClick(e);if(e.Button!=MouseButtons.Left)return;var day=Hit(e.Location);if(day.HasValue){Focus();focused=day.Value;if(DayChosen!=null)DayChosen(day.Value);}}
- protected override bool IsInputKey(Keys keyData){var key=keyData&Keys.KeyCode;return key==Keys.Left||key==Keys.Right||key==Keys.Up||key==Keys.Down||base.IsInputKey(keyData);}
- protected override void OnKeyDown(KeyEventArgs e){base.OnKeyDown(e);int delta=e.KeyCode==Keys.Left?-7:e.KeyCode==Keys.Right?7:e.KeyCode==Keys.Up?-1:e.KeyCode==Keys.Down?1:0;if(delta!=0){var next=focused.AddDays(delta);if(next.Year==year)focused=next;if(DayHovered!=null)DayHovered(focused);e.Handled=true;Invalidate();}if(e.KeyCode==Keys.Enter&&DayChosen!=null){DayChosen(focused);e.Handled=true;}}
- protected override void Dispose(bool disposing){if(disposing)tip.Dispose();base.Dispose(disposing);}
+public static class ActivityGrid { public static int Shade(double seconds){return seconds<=0?0:seconds<3600?1:seconds<7200?2:seconds<14400?3:4;}
 }
 
-public class ReportForm:ThemedForm {
- Store store; Action pause; ComboBox filter,period; DateTimePicker from,to; Label total,summary,title,goalText; GoalBar goal; Chart chart; DataGridView logs,subjects,days; bool updating; Timer refresh;
- public ReportForm(Store s):this(s,null){}
- public ReportForm(Store s,Action pauseTimer){store=s;pause=pauseTimer;Icon=Visuals.AppIcon();Text="Study journal";ClientSize=new Size(1040,800);MinimumSize=new Size(1020,780);StartPosition=FormStartPosition.CenterScreen;BackColor=Style.Bg;ForeColor=Style.Text;Font=new Font("Segoe UI",10);AutoScaleMode=AutoScaleMode.Dpi;
-  Controls.Add(Style.Label("Study journal",28,22,500,42,26,Style.Text));var add=Style.Button("+ Add study time",825,28,186,38);add.Anchor=AnchorStyles.Top|AnchorStyles.Right;((SoftButton)add).Primary=true;add.BackColor=Style.Accent;add.ForeColor=Style.OnAccent;add.Click+=(o,e)=>Edit(null);Controls.Add(add);
-  var calendar=Style.Button("Activity calendar",620,28,190,38);calendar.Anchor=AnchorStyles.Top|AnchorStyles.Right;calendar.Click+=(o,e)=>{using(var view=new ActivityCalendar(store,from.Value.Year,(string)filter.SelectedItem,(day,name)=>{updating=true;period.SelectedIndex=0;filter.SelectedItem=name;updating=false;SetPeriod(day);})){view.ShowDialog(this);}};Controls.Add(calendar);
-  period=new ComboBox {Left=28,Top=88,Width=126,DropDownStyle=ComboBoxStyle.DropDownList};period.Items.AddRange(new object[]{"Day","Week","Month","Year","Custom"});period.SelectedIndex=1;Controls.Add(period);
-  var prev=Style.Button("‹",164,85,34,32);((SoftButton)prev).Symbol="previous";((SoftButton)prev).IconOnly=true;prev.AccessibleName="Previous period";prev.Click+=(o,e)=>Navigate(-1);Controls.Add(prev);var next=Style.Button("›",202,85,34,32);((SoftButton)next).Symbol="next";((SoftButton)next).IconOnly=true;next.AccessibleName="Next period";next.Click+=(o,e)=>Navigate(1);Controls.Add(next);var now=Style.Button("Today",246,85,76,32);now.Click+=(o,e)=>SetPeriod(DateTime.Today);Controls.Add(now);
-  filter=new ComboBox {Left=766,Top=88,Width=245,DropDownStyle=ComboBoxStyle.DropDownList,Anchor=AnchorStyles.Top|AnchorStyles.Right};filter.Items.Add("All subjects");filter.SelectedIndex=0;Controls.Add(filter);
-  title=Style.Label("",28,132,710,30,16,Style.Text);Controls.Add(title);
-  from=new DateTimePicker {Left=28,Top=170,Width=160,Format=DateTimePickerFormat.Short};to=new DateTimePicker {Left=218,Top=170,Width=160,Format=DateTimePickerFormat.Short};Controls.Add(from);Controls.Add(to);Controls.Add(Style.Label("to",193,174,25,25,9,Style.Muted));
-  total=Style.Label("",28,218,600,58,36,Style.Text);Controls.Add(total);summary=Style.Label("",30,280,960,28,10,Style.Muted);Controls.Add(summary);
-  goalText=Style.Label("",28,324,810,26,10,Style.Text);Controls.Add(goalText);goal=new GoalBar {Left=28,Top=355,Width=800};Controls.Add(goal);var goalButton=Style.Button("Set daily goal",849,322,162,38);goalButton.Anchor=AnchorStyles.Top|AnchorStyles.Right;goalButton.Click+=(o,e)=>SetGoal();Controls.Add(goalButton);
-  var panels=new TableLayoutPanel {Left=28,Top=388,Width=983,Height=192,ColumnCount=2,Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right};panels.RowCount=1;panels.RowStyles.Add(new RowStyle(SizeType.Percent,100));panels.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,64));panels.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,36));Controls.Add(panels);
-  chart=new Chart {Dock=DockStyle.Fill,BackColor=Style.Bg,Margin=new Padding(0,0,20,0)};var plot=new ChartArea("Study");plot.BackColor=Style.Bg;plot.AxisX.MajorGrid.Enabled=false;plot.AxisX.LineColor=Style.Panel;plot.AxisY.LineColor=Style.Bg;plot.AxisY.Minimum=0;plot.AxisY.MajorGrid.LineColor=Style.Panel;plot.AxisX.LabelStyle.ForeColor=Style.Muted;plot.AxisY.LabelStyle.ForeColor=Style.Muted;plot.AxisY.Title="Hours";plot.AxisY.TitleForeColor=Style.Muted;chart.ChartAreas.Add(plot);chart.Series.Add(new Series("Study") {ChartType=SeriesChartType.Column,Color=Style.Accent});panels.Controls.Add(chart,0,0);
-  subjects=Grid();subjects.Columns.Add("subject","Subject");subjects.Columns.Add("time","Studied");subjects.Columns.Add("share","Share");subjects.Columns[0].FillWeight=55;subjects.Columns[1].FillWeight=28;subjects.Columns[2].FillWeight=17;panels.Controls.Add(subjects,1,0);subjects.CellClick+=(o,e)=>{if(e.RowIndex>=0)filter.SelectedItem=subjects.Rows[e.RowIndex].Cells[0].Value as string;};
-  var tabs=new TabControl {Left=28,Top=600,Width=983,Height=136,Anchor=AnchorStyles.Top|AnchorStyles.Bottom|AnchorStyles.Left|AnchorStyles.Right};var logTab=new TabPage("Sessions · double-click to edit");var dayTab=new TabPage("Daily totals");logs=Grid();days=Grid();logTab.Controls.Add(logs);dayTab.Controls.Add(days);tabs.TabPages.AddRange(new[]{logTab,dayTab});Controls.Add(tabs);
-  foreach(var name in new[]{"Date","Subject","Start","End","Study time","Status","Notes"})logs.Columns.Add(name,name);logs.CellDoubleClick+=(o,e)=>{if(e.RowIndex>=0)Edit(logs.Rows[e.RowIndex].Tag as Session);};foreach(var name in new[]{"Date","Subject","Study time"})days.Columns.Add(name,name);
-  var edit=Style.Button("Edit selected",28,751,140,34);edit.Anchor=AnchorStyles.Bottom|AnchorStyles.Left;edit.Click+=(o,e)=>{if(logs.SelectedRows.Count>0)Edit(logs.SelectedRows[0].Tag as Session);};Controls.Add(edit);
-  var undo=Style.Button("Undo last edit",180,751,140,34);undo.Anchor=AnchorStyles.Bottom|AnchorStyles.Left;undo.Click+=(o,e)=>Undo();Controls.Add(undo);
-  var export=Style.Button("Export CSV",737,751,132,34);export.Anchor=AnchorStyles.Bottom|AnchorStyles.Right;export.Click+=(o,e)=>Export();Controls.Add(export);var backup=Style.Button("Backup",881,751,130,34);backup.Anchor=AnchorStyles.Bottom|AnchorStyles.Right;backup.Click+=(o,e)=>Backup();Controls.Add(backup);
-  period.SelectedIndexChanged+=(o,e)=>{if(!updating)SetPeriod(from.Value.Date);};from.ValueChanged+=(o,e)=>CustomRange();to.ValueChanged+=(o,e)=>CustomRange();filter.SelectedIndexChanged+=(o,e)=>{if(!updating)RefreshData();};SetPeriod(DateTime.Today);
-  refresh=new Timer {Interval=15000};refresh.Tick+=(o,e)=>{if(Visible&&Enabled&&!filter.DroppedDown&&!period.DroppedDown)RefreshData();};refresh.Start();
-  var back=Style.Button("Return to timer",340,751,160,34);back.Click+=(o,e)=>Close();Controls.Add(back);var reload=Style.Button("Refresh",512,751,100,34);reload.Click+=(o,e)=>RefreshData();Controls.Add(reload);
-  foreach(Control control in Controls)control.Anchor=AnchorStyles.Top|AnchorStyles.Left;
-  MinimumSize=new Size(760,740);AutoScroll=true;
-  Action layout=()=>{
-   if(Disposing)return;SuspendLayout();
-   int w=Math.Max(704,ClientSize.Width-56),h=Math.Max(770,ClientSize.Height),right=28+w;
-   bool narrow=w<900;int footer=narrow?88:52;int tableY=550;
-   AutoScrollMinSize=new Size(704,770);
-   add.SetBounds(right-170,24,170,38);calendar.SetBounds(right-354,24,170,38);
-   Controls[0].Width=Math.Max(260,w-370);
-   period.SetBounds(28,88,126,28);prev.SetBounds(164,84,36,36);next.SetBounds(208,84,36,36);now.SetBounds(256,84,76,36);
-   filter.SetBounds(right-245,88,245,28);
-   title.SetBounds(28,132,w,30);
-   from.Top=172;to.Top=172;
-   total.SetBounds(28,212,w,54);summary.SetBounds(30,270,w-4,30);
-   goalText.SetBounds(28,308,w-184,28);goalButton.SetBounds(right-162,304,162,36);goal.SetBounds(28,344,w,6);
-   panels.SetBounds(28,370,w,164);
-   tabs.SetBounds(28,tableY,w,Math.Max(110,h-tableY-footer));
-   int y=Math.Max(tableY+120,h-footer+8);
-   edit.SetBounds(28,y,130,34);undo.SetBounds(170,y,130,34);back.SetBounds(312,y,150,34);reload.SetBounds(474,y,90,34);
-   export.SetBounds(narrow?28:right-274,narrow?y+42:y,132,34);backup.SetBounds(narrow?172:right-130,narrow?y+42:y,130,34);
-   ResumeLayout();
-  };
-  Resize+=(o,e)=>layout();ClientSize=new Size(1040,800);layout();
-  Shown+=(o,e)=>{var area=Screen.FromControl(this).WorkingArea;Size=new Size(Math.Min(Width,area.Width),Math.Min(Height,area.Height));Location=new Point(area.Left+(area.Width-Width)/2,area.Top+(area.Height-Height)/2);layout();};
- }
- void CustomRange(){if(updating)return;updating=true;period.SelectedIndex=4;updating=false;RefreshData();}
- public static DateTime[] PeriodBounds(int kind,DateTime anchor){var a=anchor.Date;var b=a;if(kind==1){a=a.AddDays(-((7+(int)a.DayOfWeek-1)%7));b=a.AddDays(6);}if(kind==2){a=new DateTime(a.Year,a.Month,1);b=a.AddMonths(1).AddDays(-1);}if(kind==3){a=new DateTime(a.Year,1,1);b=a.AddYears(1).AddDays(-1);}return new[]{a,b};}
- void SetPeriod(DateTime date){updating=true;var bounds=PeriodBounds(period.SelectedIndex,date);from.Value=bounds[0];to.Value=bounds[1];updating=false;RefreshData();}
- void Navigate(int direction){var date=from.Value.Date;int kind=period.SelectedIndex;if(kind==3)date=date.AddYears(direction);else if(kind==2)date=date.AddMonths(direction);else date=date.AddDays(direction*(kind==1?7:kind==4?(to.Value.Date-date).Days+1:1));if(kind==4){int length=(to.Value.Date-from.Value.Date).Days;updating=true;from.Value=date;to.Value=date.AddDays(length);updating=false;RefreshData();}else SetPeriod(date);}
- DataGridView Grid(){return new DataGridView {Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,AllowUserToDeleteRows=false,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,SelectionMode=DataGridViewSelectionMode.FullRowSelect,MultiSelect=false,BackgroundColor=Style.Bg,BorderStyle=BorderStyle.None,CellBorderStyle=DataGridViewCellBorderStyle.SingleHorizontal,GridColor=Style.Panel,RowHeadersVisible=false,EnableHeadersVisualStyles=false,ColumnHeadersBorderStyle=DataGridViewHeaderBorderStyle.None,ColumnHeadersDefaultCellStyle=new DataGridViewCellStyle {BackColor=Style.Bg,ForeColor=Style.Muted,Font=new Font("Segoe UI",9)},DefaultCellStyle=new DataGridViewCellStyle {BackColor=Style.Bg,ForeColor=Style.Text,SelectionBackColor=Style.Panel,SelectionForeColor=Style.Text,Padding=new Padding(3)},ColumnHeadersHeight=32,RowTemplate={Height=32}};}
- protected override void Dispose(bool disposing){if(disposing){if(refresh!=null)refresh.Dispose();foreach(var grid in new[]{days,logs,subjects})if(grid!=null){grid.SuspendLayout();grid.AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.None;}}base.Dispose(disposing);}
- bool Match(DayTotal x){return x.Day>=from.Value.Date&&x.Day<=to.Value.Date&&(filter.SelectedIndex==0||x.Subject==(string)filter.SelectedItem);}
- List<DayTotal> Rows(){return Reports.Split(store.Data.Sessions,TimeZoneInfo.Local).Where(Match).ToList();}
- public void RefreshData(){if(IsDisposed||Disposing||logs==null)return;int scrollRow=logs.FirstDisplayedScrollingRowIndex;var selectedId=logs.SelectedRows.Count>0?(logs.SelectedRows[0].Tag as Session):null;updating=true;foreach(var name in store.Data.Sessions.Select(x=>x.Subject).Distinct().OrderBy(x=>x))if(!filter.Items.Contains(name))filter.Items.Add(name);updating=false;logs.Rows.Clear();days.Rows.Clear();subjects.Rows.Clear();chart.Series[0].Points.Clear();if(from.Value.Date>to.Value.Date){title.Text="Choose an end date after the start date";total.Text="—";summary.Text="";return;}
-  var rows=Rows();var calculated=Reports.Summarize(rows,from.Value,to.Value,DateTime.Today);double seconds=calculated.TotalSeconds;int calendar=calculated.CalendarDays,elapsed=calculated.ElapsedDays,activeDays=calculated.StudyDays;
-  title.Text=from.Value.Date==to.Value.Date?from.Value.ToString("dddd, d MMMM yyyy"):from.Value.ToString("d MMM yyyy")+"  –  "+to.Value.ToString("d MMM yyyy");total.Text=Editing.Human(seconds)+" studied";summary.Text=activeDays+" study days   ·   "+Editing.Human(elapsed==0?0:seconds/elapsed)+" / elapsed calendar day   ·   "+Editing.Human(activeDays==0?0:seconds/activeDays)+" / study day";
-  foreach(var group in rows.GroupBy(x=>x.Subject).OrderByDescending(x=>x.Sum(y=>y.Seconds))){double n=group.Sum(x=>x.Seconds);subjects.Rows.Add(group.Key,Editing.Human(n),seconds==0?"—":(n/seconds).ToString("P0"));}
-  foreach(var group in rows.GroupBy(x=>new{x.Day,x.Subject}).OrderByDescending(x=>x.Key.Day)){days.Rows.Add(group.Key.Day.ToString("ddd, dd MMM yyyy"),group.Key.Subject,Editing.Human(group.Sum(x=>x.Seconds)));}
-  foreach(var session in store.Data.Sessions.Where(x=>x.Spans.Count>0&&Reports.Split(new[]{x},TimeZoneInfo.Local).Any(Match)).OrderByDescending(x=>x.Spans[0].StartUtc)){int i=logs.Rows.Add(session.Spans[0].StartUtc.ToLocalTime().ToString("dd MMM yyyy"),session.Subject,session.Spans[0].StartUtc.ToLocalTime().ToString("HH:mm"),session.Spans.Last().EndUtc.ToLocalTime().ToString("dd MMM HH:mm"),Editing.Human(Reports.Split(new[]{session},TimeZoneInfo.Local).Where(Match).Sum(x=>x.Seconds)),session.Finished?"Saved":"Open",session.Notes);logs.Rows[i].Tag=session;if(selectedId!=null&&selectedId.Id==session.Id)logs.Rows[i].Selected=true;}
-  if(selectedId!=null){var selected=logs.Rows.Cast<DataGridViewRow>().FirstOrDefault(x=>((Session)x.Tag).Id==selectedId.Id);if(selected!=null){logs.ClearSelection();logs.CurrentCell=selected.Cells[0];selected.Selected=true;}}if(scrollRow>=0&&scrollRow<logs.Rows.Count)logs.FirstDisplayedScrollingRowIndex=scrollRow;
-  chart.ChartAreas[0].AxisY.Maximum=double.NaN;bool months=calendar>62;var grouped=rows.GroupBy(x=>months?new DateTime(x.Day.Year,x.Day.Month,1):x.Day).ToDictionary(x=>x.Key,x=>x.Sum(y=>y.Seconds)/3600);chart.ChartAreas[0].AxisY.Maximum=Math.Max(1,grouped.Count==0?1:Math.Ceiling(grouped.Values.Max()*1.15));var cursor=months?new DateTime(from.Value.Year,from.Value.Month,1):from.Value.Date;while(cursor<=to.Value.Date){double value;grouped.TryGetValue(cursor,out value);int i=chart.Series[0].Points.AddXY(cursor.ToString(months?"MMM yy":"dd MMM"),value);chart.Series[0].Points[i].ToolTip=cursor.ToString("MMM dd, yyyy")+": "+Editing.Human(value*3600);cursor=months?cursor.AddMonths(1):cursor.AddDays(1);}RefreshGoal();
- }
- void RefreshGoal(){var date=period.SelectedIndex==0?from.Value.Date:DateTime.Today;double minutes=Editing.Goal(store.Data,date);double seconds=Reports.Split(store.Data.Sessions,TimeZoneInfo.Local).Where(x=>x.Day==date).Sum(x=>x.Seconds);goal.Fraction=minutes<=0?0:seconds/(minutes*60);goal.Invalidate();goalText.Text=(date==DateTime.Today?"Today":date.ToString("d MMM"))+" · all subjects   "+Editing.Human(seconds)+(minutes<=0?"   /   Set a daily goal":" / "+Editing.Human(minutes*60)+"   ·   "+(seconds>=minutes*60?"Goal reached":Editing.Human(minutes*60-seconds)+" to go"));}
- void SetGoal(){using(var dialog=new ThemedForm {Text="Daily study goal",ClientSize=new Size(410,230),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=Style.Bg}){var date=new DateTimePicker {Left=24,Top=24,Width=355,Value=period.SelectedIndex==0?from.Value.Date:DateTime.Today,Format=DateTimePickerFormat.Long};dialog.Controls.Add(date);dialog.Controls.Add(Style.Label("Minutes of study (0 = no goal)",24,68,350,26,10,Style.Text));var minutes=new NumericUpDown {Left=24,Top=100,Width=140,Minimum=0,Maximum=1440,Increment=15,Value=(decimal)Editing.Goal(store.Data,date.Value)};dialog.Controls.Add(minutes);date.ValueChanged+=(o,e)=>minutes.Value=(decimal)Editing.Goal(store.Data,date.Value);var repeat=new CheckBox {Left=24,Top=141,Width=355,Text="Also use as the default for other days"};dialog.Controls.Add(repeat);var save=Style.Button("Save goal",240,185,139,32);save.Click+=(o,e)=>{var key=date.Value.ToString("yyyy-MM-dd");double oldDefault=store.Data.DefaultGoalMinutes;double oldValue=0;bool existed=store.Data.Goals.TryGetValue(key,out oldValue);store.Data.Goals[key]=(double)minutes.Value;if(repeat.Checked)store.Data.DefaultGoalMinutes=(double)minutes.Value;try{store.Save();dialog.DialogResult=DialogResult.OK;}catch(Exception ex){store.Data.DefaultGoalMinutes=oldDefault;if(existed)store.Data.Goals[key]=oldValue;else store.Data.Goals.Remove(key);MessageBox.Show(ex.Message);}};dialog.Controls.Add(save);dialog.ShowDialog(this);RefreshGoal();}}
- void Edit(Session original){if(pause!=null)pause();var candidate=original==null?new Session {Finished=true}:original;if(original==null){var day=from.Value.Date>DateTime.Today?DateTime.Today:from.Value.Date;var end=day==DateTime.Today?DateTime.Now:day.AddHours(18);candidate.Spans.Add(new SpanEntry {StartUtc=end.AddMinutes(-30).ToUniversalTime(),EndUtc=end.ToUniversalTime()});}using(var editor=new SessionEditor(candidate,store.Data.Sessions.Select(x=>x.Subject))){while(editor.ShowDialog(this)==DialogResult.OK){var result=editor.Result;var error=Editing.Validate(result,store.Data.Sessions);if(error!=null){MessageBox.Show(this,error,"Check study time");continue;}var revision=new Revision {SessionId=result.Id,Before=original==null?null:Editing.Copy(original),ChangedUtc=DateTime.UtcNow};store.Data.Revisions.Add(revision);if(original==null)store.Data.Sessions.Add(result);else{original.Subject=result.Subject;original.Notes=result.Notes;original.Spans=result.Spans;}try{store.Save();RefreshData();break;}catch(Exception ex){store.Data.Revisions.Remove(revision);if(original==null)store.Data.Sessions.Remove(result);else{original.Subject=revision.Before.Subject;original.Notes=revision.Before.Notes;original.Spans=revision.Before.Spans;}MessageBox.Show(ex.Message,"Could not save");}}}}
- void Undo(){if(store.Data.Revisions.Count==0){MessageBox.Show(this,"There are no edits to undo yet.");return;}if(pause!=null)pause();var r=store.Data.Revisions.Last();var current=store.Data.Sessions.FirstOrDefault(x=>x.Id==r.SessionId);if(current!=null&&!current.Finished){MessageBox.Show(this,"Finish this open session before undoing its edit.");return;}if(r.Before!=null){var error=Editing.Validate(r.Before,store.Data.Sessions);if(error!=null){MessageBox.Show(error,"Cannot undo");return;}}int index=current==null?-1:store.Data.Sessions.IndexOf(current);if(current!=null)store.Data.Sessions.Remove(current);if(r.Before!=null)store.Data.Sessions.Add(Editing.RestoreContent(r.Before,current));store.Data.Revisions.Remove(r);try{store.Save();RefreshData();}catch(Exception ex){store.Data.Sessions.RemoveAll(x=>x.Id==r.SessionId);if(current!=null)store.Data.Sessions.Insert(index,current);store.Data.Revisions.Add(r);MessageBox.Show(ex.Message);}}
+// Elapsed time is measured by Stopwatch in the host. A tick can complete one phase
+// only. Waiting after a break never starts another study interval automatically.
+public class StudyClock {
+    public readonly State Data;
+    public Session Current {get; private set;}
+    public bool Running {get; private set;}
+    public bool Resting {get {return Data.Pomodoro && Data.RestSeconds>0;}}
+    public double Studied {get {return Current==null ? 0 : Current.Seconds;}}
+    public double Left {get {return Resting ? Data.RestSeconds : Math.Max(0, Data.FocusMinutes*60 - (Studied-Data.FocusBase));}}
+    public int RestLength {get {return Data.Rounds%4==0 ? Data.LongMinutes : Data.ShortMinutes;}}
+    public string Phase {get {return !Data.Pomodoro ? "Stopwatch" : Resting ? (Data.Rounds%4==0 ? "Long break" : "Short break") : "Focus";}}
+    public string Signal;
+    SpanEntry active;
 
- void Export(){using(var dialog=new SaveFileDialog {Filter="CSV files|*.csv",FileName="study-daily-"+DateTime.Today.ToString("yyyy-MM-dd")+".csv"}){if(dialog.ShowDialog()!=DialogResult.OK)return;try{var b=new StringBuilder("Date,Subject,ActiveSeconds,Hours\r\n");foreach(var g in Rows().GroupBy(x=>new{x.Day,x.Subject}).OrderBy(x=>x.Key.Day)){double seconds=g.Sum(x=>x.Seconds);var name=Reports.SafeCsvSubject(g.Key.Subject);b.AppendLine(Reports.Csv(g.Key.Day.ToString("yyyy-MM-dd"))+","+Reports.Csv(name)+","+seconds.ToString("0.###",CultureInfo.InvariantCulture)+","+(seconds/3600).ToString("0.######",CultureInfo.InvariantCulture));}File.WriteAllText(dialog.FileName,b.ToString(),new UTF8Encoding(true));MessageBox.Show("Filtered daily totals exported.","Export complete");}catch(Exception ex){MessageBox.Show(ex.Message,"Export failed");}}}
- void Backup(){using(var dialog=new SaveFileDialog {Filter="JSON backup|*.json",FileName="study-backup-"+DateTime.Now.ToString("yyyy-MM-dd-HHmm")+".json"}){if(dialog.ShowDialog()!=DialogResult.OK)return;try{store.Save();File.Copy(store.PathName,dialog.FileName,true);MessageBox.Show("All sessions and notes backed up.","Backup complete");}catch(Exception ex){MessageBox.Show(ex.Message,"Backup failed");}}}
+    public StudyClock(State data) {
+        Data=data;
+        Current=data.Sessions.LastOrDefault(x=>!x.Finished);
+        if(data.FocusMinutes<1 || data.FocusMinutes>180)data.FocusMinutes=25;
+        if(data.ShortMinutes<1 || data.ShortMinutes>90)data.ShortMinutes=5;
+        if(data.LongMinutes<1 || data.LongMinutes>90)data.LongMinutes=15;
+        if(Current==null || !data.Pomodoro) ResetCycle();
+        data.FocusBase=Math.Min(Studied,Math.Max(0,data.FocusBase));
+        data.RestSeconds=Math.Min(RestLength*60,Math.Max(0,data.RestSeconds));
+        if(Left<=0) data.FocusBase=Studied;
+    }
+    public void ResetCycle(){
+        Data.Rounds=0; Data.FocusBase=Studied; Data.RestSeconds=0;
+    }
+    public void SetMode(bool pomodoro){
+        if(Running || Data.Pomodoro==pomodoro)return;
+        Data.Pomodoro=pomodoro;
+        ResetCycle();
+    }
+    public void Start(string subject, DateTime now){
+        if(Running)return;
+        if(!Resting){
+            if(Current==null){
+                if(string.IsNullOrWhiteSpace(subject))throw new ArgumentException("Enter a subject first.");
+                Current=new Session {Subject=subject.Trim()};
+                Data.Sessions.Add(Current);
+            }
+            active=new SpanEntry {StartUtc=now,EndUtc=now};
+            Current.Spans.Add(active);
+        }
+        Running=true;
+    }
+    public void Pause(){
+        Running=false;
+        if(active!=null && active.StartUtc==active.EndUtc) Current.Spans.Remove(active);
+        active=null;
+    }
+    public void SkipBreak(){
+        if(!Resting)return;
+        Pause(); Data.RestSeconds=0;
+    }
+    public void Advance(double seconds){
+        if(!Running || seconds<=0)return;
+        if(seconds>5){Pause();Signal="Paused after inactivity";return;}
+        if(Resting){
+            Data.RestSeconds=Math.Max(0,Data.RestSeconds-seconds);
+            if(Data.RestSeconds<=0.000001){
+                Data.RestSeconds=0;Pause();Signal="Break complete. Start when ready.";
+            }
+            return;
+        }
+        double use=Data.Pomodoro ? Math.Min(seconds,Left) : seconds;
+        active.EndUtc=active.EndUtc.AddTicks((long)Math.Round(use*TimeSpan.TicksPerSecond));
+        if(Data.Pomodoro && Left<0.000001){
+            active=null; Data.Rounds++; Data.FocusBase=Studied;
+            Data.RestSeconds=RestLength*60-Math.Max(0,seconds-use); Signal="Focus complete. "+Phase+" started.";
+        }
+    }
+    public void Finish(){
+        Pause();
+        if(Current!=null){
+            Current.Finished=true;
+            if(Current.Spans.Count==0)Data.Sessions.Remove(Current);
+            Current=null;
+        }
+        ResetCycle();
+    }
 }
-public static class Program {
- [STAThread] public static void Main(string[] args){if(args.Length==2&&args[0]=="--export-icon"){Visuals.ExportIcon(args[1]);return;}if(args.Contains("--self-test")){Tests();return;} bool first;using(var mutex=new System.Threading.Mutex(true,"Local\\StudyTimerDesktopV1",out first)){if(!first){MessageBox.Show("Study Timer is already running. Double-click its icon in the Windows system tray.");return;}Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);try{string path=System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"data","sessions.json"); Application.Run(new Widget(new Store(path)));}catch(Exception e){MessageBox.Show("Study Timer could not open safely. Your saved files have not been replaced.\n\n"+e.Message,"Study Timer",MessageBoxButtons.OK,MessageBoxIcon.Error);}}}
- static void Assert(bool value,string name){if(!value)throw new Exception("FAILED: "+name);}
- static void Tests(){Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);var s=new Session {Subject="Study"};s.Spans.Add(new SpanEntry {StartUtc=new DateTime(2026,10,20,23,30,0,DateTimeKind.Utc),EndUtc=new DateTime(2026,10,21,0,30,0,DateTimeKind.Utc)});s.Spans.Add(new SpanEntry {StartUtc=new DateTime(2026,10,21,1,0,0,DateTimeKind.Utc),EndUtc=new DateTime(2026,10,21,1,15,0,DateTimeKind.Utc)});Assert(s.Seconds==4500,"breaks excluded");var rows=Reports.Split(new[]{s},TimeZoneInfo.Utc);Assert(rows.Count==3&&rows[0].Seconds==1800,"midnight splitting");Assert(rows.Sum(x=>x.Seconds)==s.Seconds,"totals conserved");var zone=TimeZoneInfo.FindSystemTimeZoneById("Central European Standard Time");var dst=new Session();dst.Spans.Add(new SpanEntry {StartUtc=new DateTime(2026,10,24,22,0,0,DateTimeKind.Utc),EndUtc=new DateTime(2026,10,25,23,0,0,DateTimeKind.Utc)});Assert(Reports.Split(new[]{dst},zone).Single().Seconds==90000,"DST 25-hour day");Assert(Reports.Duration(90061)=="25:01:01","long duration");string path=System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","sessions.json");var store=new Store(path);store.Data.Sessions.Clear();store.Data.Sessions.Add(s);store.Save();store.Save();var restored=new Store(path);Assert(restored.Data.Sessions[0].Seconds==4500,"durable round trip");Assert(!restored.Data.Sessions[0].Finished,"paused recovery state");File.WriteAllText(path,"broken");Assert(new Store(path).Data.Sessions[0].Seconds==4500,"backup recovery");Assert(ReportForm.PeriodBounds(1,new DateTime(2026,10,25))[0]==new DateTime(2026,10,19),"Monday week");Assert(ReportForm.PeriodBounds(2,new DateTime(2024,2,12))[1]==new DateTime(2024,2,29),"leap month");Assert(ReportForm.PeriodBounds(3,new DateTime(2026,6,12))[1]==new DateTime(2026,12,31),"year bounds");var draft=Editing.Copy(s);draft.Spans[0].EndUtc=draft.Spans[0].StartUtc;Assert(Editing.Validate(draft,new Session[0])!=null,"reject reversed/zero interval");draft=Editing.Copy(s);draft.Spans[1].StartUtc=draft.Spans[0].StartUtc;Assert(Editing.Validate(draft,new Session[0])!=null,"reject internal overlap");draft=Editing.Copy(s);draft.Id="another";Assert(Editing.Validate(draft,new[]{s})!=null,"reject double counting");draft=Editing.Copy(s);draft.Spans[0].StartUtc=draft.Spans[0].StartUtc.AddMinutes(15);Assert(Editing.Validate(draft,new[]{s})==null&&draft.Seconds==3600&&s.Seconds==4500,"edit preserves breaks and original");restored.Data.DefaultGoalMinutes=120;restored.Data.Goals["2026-10-25"]=90;Assert(Editing.Goal(restored.Data,new DateTime(2026,10,25))==90&&Editing.Goal(restored.Data,new DateTime(2026,10,26))==120,"dated goal override");restored.Data.Revisions.Add(new Revision {SessionId=s.Id,Before=Editing.Copy(s),ChangedUtc=DateTime.UtcNow});restored.Save();var goalStore=new Store(path);Assert(goalStore.Data.Revisions.Count==1&&goalStore.Data.DefaultGoalMinutes==120,"goal and revision persistence");using(var editor=new SessionEditor(s,new[]{"Study"})){editor.Show();Application.DoEvents();editor.Close();}using(var form=new ReportForm(restored)){form.Show();form.RefreshData();var periodPicker=form.Controls.OfType<ComboBox>().First();for(int mode=0;mode<5;mode++){periodPicker.SelectedIndex=mode;form.RefreshData();Application.DoEvents();}foreach(TabControl tabs in form.Controls.OfType<TabControl>())for(int i=0;i<tabs.TabCount;i++){tabs.SelectedIndex=i;Application.DoEvents();}form.Close();}Assert(ActivityGrid.Shade(0)==0&&ActivityGrid.Shade(3599)==1&&ActivityGrid.Shade(3600)==2&&ActivityGrid.Shade(7200)==3&&ActivityGrid.Shade(14400)==4,"activity hour bins");using(var activity=new ActivityGrid()){activity.SetData(2024,new[]{new DayTotal {Day=new DateTime(2024,2,29),Subject="Study",Seconds=3600},new DayTotal {Day=new DateTime(2024,2,29),Subject="Math",Seconds=1800}});Assert(activity.Describe(new DateTime(2024,2,29)).Contains("01:30:00")&&activity.Describe(new DateTime(2024,2,29)).Contains("Math"),"activity daily details");Assert(activity.Describe(new DateTime(2024,3,1)).Contains("No study recorded"),"activity empty days");Assert(activity.Cell(new DateTime(2024,2,29)).Y>activity.Cell(new DateTime(2024,2,26)).Y,"Monday calendar rows");}using(var activityForm=new ActivityCalendar(restored,2026,"All subjects",(day,name)=>{})){activityForm.Show();Application.DoEvents();using(var snapshot=new Bitmap(activityForm.Width,activityForm.Height)){activityForm.DrawToBitmap(snapshot,new Rectangle(0,0,snapshot.Width,snapshot.Height));snapshot.Save(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"activity-preview.png"));}activityForm.Close();}var compactStore=new Store(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","compact.json"));compactStore.Data=new State();using(var widget=new Widget(compactStore)){widget.Show();widget.Toggle();widget.SetCompact(true);Assert(widget.Width==196&&widget.Height==64,"compact dimensions");Assert(!widget.Controls.OfType<Label>().Any(x=>x.Visible),"compact hides elapsed time and totals");Assert(compactStore.Data.Sessions.Count==1&&compactStore.Data.Sessions[0].Spans.Count==1,"compact preserves running session");widget.Toggle();widget.SetCompact(false);Assert(widget.Width==344&&widget.Controls.OfType<Label>().Any(x=>x.Visible&&x.Text.Contains(":")),"expand restores clock");widget.Toggle();widget.Controls.OfType<Button>().First(x=>x.Text.Contains("Finish")).PerformClick();Assert(compactStore.Data.Sessions[0].Finished&&compactStore.Data.Sessions[0].Spans.Count==2,"pause resume finish in both sizes");widget.SetTheme(true);Assert(Style.Dark&&widget.BackColor==Style.Bg&&new Store(compactStore.PathName).Data.DarkMode,"dark theme persistence");widget.SetTheme(false);Assert(!Style.Dark&&widget.Region==null,"native corners without clipping region");widget.SetCompact(true);Assert(new Store(compactStore.PathName).Data.Compact,"compact preference persistence");widget.Quit();}File.WriteAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-results.txt"),"PASS: breaks excluded; midnight split; total conservation; DST; long durations; persistence; paused recovery; backup recovery; report tab and disposal lifecycle; week/month/year boundaries; edit validation; overlap rejection; break preservation; goal overrides; revision persistence; editor lifecycle; compact dimensions; hidden time; mode preserves session; compact/expanded pause-resume-finish; compact preference persistence; dark/light theme persistence; native corners without clipping region; activity bins, leap day, subject details, empty days and calendar lifecycle.");}
 }
-}
-
-
-
-
-
-

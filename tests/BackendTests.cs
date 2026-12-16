@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -63,10 +63,60 @@ public static class BackendTests {
  Test("Changed ambiguous local time rejected",()=>{bool refused=false;try{Editing.PreserveOrConvertLocal(new DateTime(2024,10,27,2,45,0),U(2024,10,27,0,30),warsaw);}catch(ArgumentException){refused=true;}Check(refused,"ambiguous edit guessed an offset");});
  Test("Normal local time edit converts correctly",()=>{Equal((Editing.PreserveOrConvertLocal(new DateTime(2024,1,1,12,0,0),U(2024,1,1,10),warsaw)-U(2024,1,1,11)).TotalSeconds,0,"winter offset");});
  Test("CSV subjects neutralize formula prefixes and leading whitespace",()=>{foreach(var name in new[]{"=1+1"," +1","\t=1","@SUM(A1)","-2"})Check(Reports.SafeCsvSubject(name).StartsWith("'"),"unsafe spreadsheet subject");Check(Reports.SafeCsvSubject("Math")=="Math","normal subject modified");});
+ Test("Pomodoro caps a late tick and carries excess into rest",()=>{
+    var clock=new StudyClock(new State {Pomodoro=true,FocusMinutes=1});
+    clock.Start("History",U(2024,1,1));
+    for(int i=0;i<59;i++)clock.Advance(1);
+    clock.Advance(2.5);
+    Equal(clock.Studied,60,"study capped");Equal(clock.Left,298.5,"rest countdown");
+    Check(clock.Resting&&clock.Running,"automatic break");
+    clock.Pause();clock.Advance(3);Equal(clock.Left,298.5,"paused break");
+    clock.Start("",U(2024,1,1,1));for(int i=0;i<310;i++)clock.Advance(1);
+    Check(!clock.Running&&!clock.Resting,"focus must wait for user");
+    Equal(clock.Studied,60,"break excluded");Check(clock.Current.Spans.Count==1,"no rest spans");
+ });
+ Test("Every fourth Pomodoro uses a long break",()=>{
+    var clock=new StudyClock(new State {Pomodoro=true,FocusMinutes=1,ShortMinutes=2,LongMinutes=12});
+    for(int i=1;i<=5;i++){
+        clock.Start("Physics",U(2024,1,1,i));
+        for(int tick=0;tick<12;tick++)clock.Advance(5);
+        Equal(clock.Left,i==4?720:120,"break length");clock.SkipBreak();
+        Check(!clock.Running&&!clock.Resting,"skip returns to ready");
+    }
+    clock.Finish();Equal(clock.Data.Sessions.Single().Seconds,300,"five focus blocks");
+    Check(clock.Current==null&&clock.Data.Rounds==0&&clock.Data.Sessions.Single().Finished,"finish resets cycle");
+ });
+ Test("Pomodoro restart preserves paused focus and break",()=>{
+    string path=Fixture("pomodoro");
+    var store=new Store(path);store.Data.FocusMinutes=1;
+    var c=new StudyClock(store.Data);c.SetMode(true);c.Start("Math",U(2024,2,1));c.Advance(4);store.Save();
+    store=new Store(path);c=new StudyClock(store.Data);Check(!c.Running,"reopened paused");Equal(c.Left,56,"remaining focus");
+    c.Start("",U(2024,2,1,1));for(int i=0;i<60;i++)c.Advance(1);store.Save();
+    c=new StudyClock(new Store(path).Data);Check(!c.Running&&c.Resting,"reopened paused break");Equal(c.Left,296,"remaining rest");
+    c.Finish();Equal(c.Data.Sessions.Single().Seconds,60,"finish on break");
+ });
+ Test("Switching from stopwatch preserves existing work",()=>{
+    var c=new StudyClock(new State());c.Start("Study",U(2024,1,1));c.Advance(4);c.SetMode(true);
+    Check(!c.Data.Pomodoro,"running mode locked");c.Pause();c.SetMode(true);Equal(c.Left,1500,"new round");
+    c.Start("",U(2024,1,1,2));c.Advance(3);c.Pause();c.Advance(2);Equal(c.Left,1497,"paused time");
+    c.SetMode(false);c.Finish();Equal(c.Data.Sessions.Single().Seconds,7,"active time only");
+ });
+ Test("Inactivity pauses without adding sleep or completing a round",()=>{
+    var c=new StudyClock(new State {Pomodoro=true});c.Start("Study",U(2024,1,1));
+    c.Advance(2);c.Advance(1800);Equal(c.Studied,2,"exclude sleep");Check(!c.Running&&!c.Resting,"sleep paused");
+ });
+ Test("CSV blocks invisible prefix and full-width formula characters",()=>{
+    foreach(var value in new[]{"\uFEFF=1","\u200b+1","  \t@a","＝2","＠a","＋1","－1"})
+        Check(Reports.SafeCsvSubject(value)=="'"+value,"formula prefix escaped incorrectly");
+ });
+ Test("Oversized journal fails without replacing it with a stale backup",()=>{
+    string path=Fixture("oversize");
+    using(var file=File.Create(path))file.SetLength(Store.MaxBytes+1);
+    var backup=ValidJson();File.WriteAllText(path+".bak",backup);
+    bool blocked=false;
+    try{new Store(path);}catch(IOException){blocked=true;}
+    Check(blocked&&new FileInfo(path).Length==Store.MaxBytes+1&&File.ReadAllText(path+".bak")==backup,"files must be preserved");
+ });
  var report=new {passed=results.Count-failed,failed=failed,total=results.Count,cases=results};File.WriteAllText(Path.Combine(root,"results.json"),new JavaScriptSerializer().Serialize(report));File.WriteAllText(Path.Combine(root,"summary.txt"),"Passed: "+(results.Count-failed)+"\nFailed: "+failed+"\nTotal: "+results.Count+"\nSee results.json for individual cases.\n");Console.WriteLine("RESULT "+(results.Count-failed)+" passed, "+failed+" failed");return failed==0?0:1;
  }
 }
-
-
-
-

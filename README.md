@@ -1,71 +1,63 @@
-# QuietLedger
-### A quiet place for your study hours.
+﻿# QuietLedger
 
-A portable Windows study timer with a movable desktop widget, editable session history, daily goals, and a yearly activity calendar. Neutral light and dark themes keep the interface simple.
+A monochrome Windows study timer with a movable widget, optional Pomodoro rounds, and a journal you can explore by date or subject. Study records stay on your computer.
 
-## Build and run
+## First launch
 
-Requires Windows and the .NET Framework 4.x Windows Forms runtime/compiler. Rounded window corners depend on Windows support. No external NuGet packages, account, or internet connection is required by the app.
+For the portable build, extract the ZIP into a writable folder and run **StudyTimer.exe**. Keep using that same folder so every session goes into the same journal. The app uses the Windows .NET Framework and WPF. It needs no account or external packages.
 
-1. Clone or download this repository into a writable folder.
-2. Open PowerShell in that folder.
-3. Run:
-   ` powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 `
-4. Double-click **StudyTimer.exe**. The executable retains this filename for compatibility.
+If you already use QuietLedger, see **Updating and restoring** below before starting a new copy.
 
-The build script invokes the local Microsoft C# compiler. The app is unsigned; this repository does not include a prebuilt executable.
+## Track study time
 
-## How to use
+1. Enter a subject or pick one from the recent list. Finish the open session first if the subject is locked.
+2. Select **Stopwatch** for open-ended work or **Pomodoro** for timed rounds.
+3. Choose **Start**. Pause for interruptions and resume to add another interval to the same session.
+4. Choose **Finish** to close the session. A session can span days and contain multiple breaks.
 
-1. Enter a subject and press **Start**.
-2. **Pause** excludes breaks; **Resume** continues the session.
-3. **Finish** saves the session and unlocks the subject field.
-4. Use the header chevron for compact mode. It hides elapsed time while retaining Start/Pause, Finish, and Expand.
-5. Drag the title, icon/grip, or empty widget background to move it. **Pinned** keeps it above other windows.
-6. Hide the widget with the minus button; double-click its system-tray icon to restore it. Hiding does not pause a running timer.
-7. Right-click the widget or tray icon and choose **Exit (pause and save)** before moving, restoring, or upgrading its files.
+The ring shows the current minute in Stopwatch mode and progress through the current phase in Pomodoro mode. Choose the sliders beside the mode buttons to set focus and break lengths. Finish the current Pomodoro session before changing its timing.
 
-### Reports and corrections
+### Pomodoro
 
-Open **Reports**, choose Day, Week, Month, Year, or Custom, and select a subject. Previous/next arrows move between periods. Totals exclude breaks; averages distinguish elapsed calendar days from days with study activity.
+The defaults are 25 minutes of focus and a 5-minute break, with a 15-minute break after every fourth focus round. A break starts automatically when the focus countdown ends. A sound and tray notification mark the transition. **Start focus** begins the next round when you are ready. **Skip break** ends a break early and waits for you. Breaks and paused time never enter study totals. Finishing early saves the time already studied.
 
-Double-click a session to edit its subject, notes, and individual start/end intervals. Gaps remain excluded. **Add study time** records missed sessions; **Undo last edit** reverses the latest edit. Editing pauses the timer; resume explicitly afterward. Overlapping and future intervals are rejected.
+Pause before switching modes. Switching resets the round count and keeps the study time already recorded. When you exit, the app remembers the open session and any remaining countdown. It reopens paused.
 
-**Set daily goal** assigns a date-specific target, with an optional default for other days. Goal progress includes all subjects.
+### Widget controls
 
-**Activity calendar** shows a full year of daily study hours. Hover over a square for details, filter by year/subject, and click a day to open its report. Calendar values refresh when opened or filters change.
+Drag the header or empty background to move the widget. The top controls pin it above other apps, change theme, switch to compact mode, or hide it. In compact mode drag the six dots to move, use the play or pause and finish buttons, and select the down chevron to expand. Compact mode hides the time.
 
-### Export and backup
+Hiding keeps the timer running. Double-click the tray icon to return. Right-click the widget background or tray icon for controls, including **Exit (pause and save)**. The timer pauses on lock, suspend, or a gap of more than five seconds between timer updates. A very busy computer may cause a pause.
 
-**Export CSV** exports filtered daily totals. **Backup** saves all sessions, notes, goals, and edit history to JSON. Treat both as personal files.
+## Reports
 
-## Keep your history when updating
+- **Overview** shows time studied, active days, averages, daily goal progress and subject shares. Choose a subject or click a subject row to filter. Daily averages include elapsed dates with no study. The study-day average counts only dates with recorded time. Goal progress always includes all subjects.
+- Click a chart bar to open the corresponding day or month. The journal opens on the latest recorded month if the last session was more than a week ago. Select **Today** to return to the current period.
+- **Sessions** shows the portion of each session within the filter. Choose **Edit** to see all its intervals. Editing pauses the timer. Enter local start and end dates and times as YYYY-MM-DD HH:mm or YYYY-MM-DD HH:mm:ss. Gaps remain excluded. Use **Add time** for missed sessions and **Undo last edit** to reverse the latest change.
+- **Activity** shows one square per day, the longest streak in the selected year, and monthly totals. Hover for hours by subject or click to open a date. Tab to the calendar and use arrow keys and Enter for keyboard navigation.
+- **Daily goal** sets a target in minutes for a date, optionally as the default. Zero disables the goal. **Export CSV** saves daily subject totals for the current filter. **Backup** copies the entire journal, including notes, goals and revisions.
 
-History is stored in **data/sessions.json beside the executable**. A newly extracted folder starts empty.
+## Updating and restoring
 
-1. Exit every running copy using **Exit (pause and save)**.
-2. Make a separate backup of the entire old data folder.
-3. Replace application files in the existing folder, keeping data intact; or copy the entire data folder into the new app folder before launching it.
-4. Open Reports with the appropriate period and **All subjects**.
+QuietLedger stores plaintext history in `data/sessions.json` beside the executable and keeps the preceding save in `data/sessions.json.bak`. A fresh folder starts with an empty journal. Different copies do not sync.
 
-Never replace data while an old instance is running: its next save can overwrite the restored file. Do not keep using two different app folders as separate copies of the same journal.
+1. Choose **Backup** and save a separate copy. Exit the running app with **Exit (pause and save)**.
+2. Replace the application files in the original folder, preserving the data directory. When moving the app, move the whole folder.
+3. To restore a backup, keep a copy of the current data directory and copy the backup JSON to `data/sessions.json` while the app is closed.
+4. Reopen Reports and check **Activity** with **All subjects** for the relevant year.
 
-## Time and recovery
+Intervals are stored in UTC. Changing the Windows time zone can change which day a session appears on. See [SECURITY.md](SECURITY.md) for privacy and storage details.
 
-UTC intervals are grouped by the current Windows time zone. Changing that zone can change historical daily grouping. Locking or suspending Windows pauses the timer. A callback gap longer than five seconds pauses at the last checkpoint; a very busy computer can therefore undercount. Interrupted sessions reopen paused.
+## Build and test
 
-The app validates saved data and can recover a valid previous-save backup. Damaged primary files are preserved. Neither primary data nor backups are encrypted.
+On 64-bit Windows with .NET Framework 4.8, open PowerShell in this repository.
 
-## Tests
+```powershell
+.\build.ps1
+.\tests\run-tests.ps1
+.\tests\visual-review.ps1
+```
 
-Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run-tests.ps1`.
-The runner compiles an isolated source snapshot and writes fixtures/results under ignored **test-results/**. It does not read your study history.
+The build uses the Windows .NET Framework compiler and produces an unsigned StudyTimer.exe. The backend tests use isolated fixtures. The visual review opens temporary WPF windows with synthetic sessions and saves rendered views in the ignored test-results folder. It does not read real study records.
 
-The backend suite covers intervals, breaks, midnight, daylight-saving transitions, leap days, averaging, goals, edits, Undo, recovery, and CSV formula prefixes. See [SECURITY.md](SECURITY.md) for review scope and limitations.
-
-## Current limitations
-
-This is an early desktop app, not a signed installer. Some native Windows controls retain light styling in dark mode. Multi-monitor dragging and all DPI configurations have not been fully verified. There is no cloud sync, startup registration, or auto-update.
-
-The source is a single C# Windows Forms application. No license has been selected yet; no open-source license grant is implied.
-
+StudyTimer.cs holds storage, time calculations and phase transitions. Desktop.cs implements the widget and tray. Journal.cs implements reports and editing. Mixed-DPI multi-monitor layouts have not been exhaustively tested.
