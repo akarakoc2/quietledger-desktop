@@ -2,6 +2,20 @@
 
 A monochrome Windows study timer with a movable widget, optional Pomodoro rounds, and a journal you can explore by date or subject. Study records stay on your computer.
 
+<p align="center">
+  <img src="docs/screenshots/stopwatch.png" width="310" alt="Light stopwatch showing 42 minutes of linear algebra and progress toward a two-hour daily goal">
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/pomodoro.png" width="310" alt="Dark Pomodoro timer showing 14 minutes and 36 seconds left in the second focus round">
+</p>
+
+Want the clock out of sight? Click the up arrow to switch to **compact mode**. You can still pause, resume, or finish a session. Drag the six dots to move the widget.
+
+<p align="center">
+  <img src="docs/screenshots/compact-running.png" width="196" alt="Compact widget while running, with Pause, Finish, and Expand controls">
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/compact-paused.png" width="196" alt="Compact widget while paused, with Resume, Finish, and Expand controls">
+</p>
+
 ## First launch
 
 For the portable build, extract the ZIP into a writable folder and run **StudyTimer.exe**. Keep using that same folder so every session goes into the same journal. The app uses the Windows .NET Framework and WPF. It needs no account or external packages.
@@ -25,7 +39,7 @@ Pause before switching modes. Switching resets the round count and keeps the stu
 
 ### Widget controls
 
-Drag the header or empty background to move the widget. The top controls pin it above other apps, change theme, switch to compact mode, or hide it. In compact mode drag the six dots to move, use the play or pause and finish buttons, and select the down chevron to expand. Compact mode hides the time.
+Drag the header or empty background to move the widget. The top controls pin it above other apps, change theme, switch to compact mode, or hide it. In compact mode, select the down arrow to bring the clock back.
 
 Hiding keeps the timer running. Double-click the tray icon to return. Right-click the widget background or tray icon for controls, including **Exit (pause and save)**. The timer pauses on lock, suspend, or a gap of more than five seconds between timer updates. A very busy computer may cause a pause.
 
