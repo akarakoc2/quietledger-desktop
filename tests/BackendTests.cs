@@ -86,6 +86,84 @@ public static class BackendTests {
     clock.Finish();Equal(clock.Data.Sessions.Single().Seconds,300,"five focus blocks");
     Check(clock.Current==null&&clock.Data.Rounds==0&&clock.Data.Sessions.Single().Finished,"finish resets cycle");
  });
+ Test("Undo finish after restart restores the fourth focus without duplicating time",()=>{
+    var file=Fixture("undo-focus");var store=new Store(file);
+    var c=new StudyClock(store.Data);c.SetMode(true);
+    for(int round=0;round<3;round++){
+        c.Start("Physics",U(2024,1,1,round));
+        for(int i=0;i<300;i++)c.Advance(5);
+        c.SkipBreak();
+    }
+    c.Start("Physics",U(2024,1,1,4));c.Advance(3);c.Finish();store.Save();
+    c=new StudyClock(new Store(file).Data);
+    var session=c.Data.Sessions.Single();
+    Check(session.CompletedRounds==3&&session.Finished&&c.Data.Rounds==0,"history survives reset");
+    Check(c.UndoFinish()&&!c.Running&&!session.Finished&&c.Current==session,"same session paused");
+    Check(c.Data.Rounds==3&&!c.UndoFinish(),"undo exactly once");
+    Equal(c.Left,1497,"partial focus restored");Equal(c.Studied,4503,"time unchanged");
+    c.Start("",U(2024,1,1,5));for(int i=0;i<1497;i++)c.Advance(1);
+    Check(c.Resting&&session.CompletedRounds==4,"completed fourth round");
+    Equal(c.Left,900,"long break");Equal(c.Data.Sessions.Single().Seconds,6000,"exactly four rounds");
+ });
+ Test("Undo finish during a break restores its remaining time",()=>{
+    var c=new StudyClock(new State {Pomodoro=true,FocusMinutes=1});
+    c.Start("Reading",U(2024,1,1));for(int i=0;i<65;i++)c.Advance(1);
+    c.Finish();Check(c.UndoFinish()&&c.Resting&&!c.Running,"paused break");
+    Equal(c.Left,295,"break restored");Equal(c.Studied,60,"rest excluded");
+ });
+ Test("Starting a new session expires Undo finish and leaves the previous session intact",()=>{
+    var c=new StudyClock(new State {Pomodoro=true});
+    c.Start("Math",U(2024,1,1));c.Advance(2);c.Finish();
+    Check(c.CanUndoFinish,"undo available");c.Start("History",U(2024,1,1,1));
+    Check(!c.UndoFinish()&&c.Data.LastFinish==null&&c.Data.Sessions.First().Finished,"undo expired");
+ });
+ Test("Legacy open session keeps its rounds through edits and mode changes",()=>{
+    var s=Session(U(2024,1,1),U(2024,1,1,1,15));s.Finished=false;
+    var c=new StudyClock(new State {Pomodoro=true,Rounds=3,FocusBase=4500,Sessions={s}});
+    Equal(c.Left,1500,"fourth round ready");c.SetMode(false);c.Finish();
+    Check(s.CompletedRounds==3&&c.CanUndoFinish,"keep history after mode switch");
+    var before=Editing.Copy(s);before.CompletedRounds=0;
+    Check(Editing.RestoreContent(before,s).CompletedRounds==3,"undo edit preserves rounds");
+ });
+ Test("Continue session on a stopwatch after restart counts only new time",()=>{
+    var file=Fixture("continue-stopwatch");var store=new Store(file);
+    var c=new StudyClock(store.Data);c.Start("Reading",U(2024,1,1));c.Advance(4);c.Finish();store.Save();
+    c=new StudyClock(new Store(file).Data);
+    var saved=c.LastSession;
+    Check(saved!=null&&c.ContinueSession(U(2024,1,2))&&c.Running&&c.Current==saved,"same session running");
+    Check(!c.ContinueSession(U(2024,1,2)),"cannot start twice");
+    c.Advance(3);c.Pause();Equal(c.Studied,7,"overnight gap excluded");
+    Check(c.Data.Sessions.Single().Spans.Count==2,"exactly two intervals");
+ });
+ Test("Continue Pomodoro resumes an unfinished focus after a mode switch",()=>{
+    var c=new StudyClock(new State {Pomodoro=true,FocusMinutes=1});
+    c.Start("Math",U(2024,1,1));c.Advance(4);c.Finish();
+    c.SetMode(false);Check(!c.CanUndoFinish,"do not mix modes");c.SetMode(true);
+    Check(c.ContinueSession(U(2024,1,2))&&c.Running,"continued");
+    Equal(c.Left,56,"remaining time intact");c.Advance(3);Equal(c.Studied,7,"gap excluded");
+ });
+ Test("Continue a finished break without recording the gap or rest",()=>{
+    var c=new StudyClock(new State {Pomodoro=true,FocusMinutes=1});
+    c.Start("Math",U(2024,1,1));for(int i=0;i<64;i++)c.Advance(1);c.Finish();
+    Check(c.ContinueSession(U(2024,1,2))&&c.Resting&&c.Running,"break resumed");
+    c.Advance(3);Equal(c.Left,293,"break time");Equal(c.Studied,60,"study unchanged");
+    Check(c.Current.Spans.Count==1,"no new focus interval");
+ });
+ Test("Open session recovers cycle position from completed rounds and retains it across modes",()=>{
+    var s=Session(U(2024,1,1),U(2024,1,1,1,15));s.Finished=false;s.CompletedRounds=3;
+    var c=new StudyClock(new State {Pomodoro=true,FocusBase=4500,Sessions={s}});
+    Check(c.Data.Rounds==3&&c.Left==1500,"fourth round ready");
+    c.SetMode(false);c.SetMode(true);Check(c.Data.Rounds==3,"cycle preserved");
+    c.Finish();Check(c.ContinueSession(U(2024,1,2))&&c.Data.Rounds==3,"continued fourth focus");
+    for(int i=0;i<300;i++)c.Advance(5);
+    Equal(c.Left,900,"long break after fourth round");
+ });
+ Test("Undo finish refuses incompatible settings or missing session",()=>{
+    var c=new StudyClock(new State {Pomodoro=true});
+    c.Start("Math",U(2024,1,1));c.Advance(2);c.Finish();
+    c.Data.FocusMinutes=15;Check(!c.UndoFinish(),"settings changed");
+    c.Data.FocusMinutes=25;c.Data.Sessions.Clear();Check(!c.UndoFinish(),"missing session");
+ });
  Test("Pomodoro restart preserves paused focus and break",()=>{
     string path=Fixture("pomodoro");
     var store=new Store(path);store.Data.FocusMinutes=1;

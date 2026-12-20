@@ -1,6 +1,6 @@
 ﻿# QuietLedger
 
-A monochrome Windows study timer with a movable widget, optional Pomodoro rounds, and a journal you can explore by date or subject. Study records stay on your computer.
+QuietLedger is a movable Windows study timer with a stopwatch, Pomodoro rounds, and reports by date or subject. You can [continue your last session](#continue-a-finished-session) even after closing the app. Your journal stays on your computer.
 
 <p align="center">
   <img src="docs/screenshots/stopwatch.png" width="310" alt="Light stopwatch showing 42 minutes of linear algebra and progress toward a two-hour daily goal">
@@ -8,42 +8,68 @@ A monochrome Windows study timer with a movable widget, optional Pomodoro rounds
   <img src="docs/screenshots/pomodoro.png" width="310" alt="Dark Pomodoro timer showing 14 minutes and 36 seconds left in the second focus round">
 </p>
 
-Want the clock out of sight? Click the up arrow to switch to **compact mode**. You can still pause, resume, or finish a session. Drag the six dots to move the widget.
+Want the clock out of sight? Click the up arrow for **compact mode**. Drag the six dots to move the widget. The controls below show a running, paused, and finished session.
 
 <p align="center">
   <img src="docs/screenshots/compact-running.png" width="196" alt="Compact widget while running, with Pause, Finish, and Expand controls">
   &nbsp;&nbsp;
   <img src="docs/screenshots/compact-paused.png" width="196" alt="Compact widget while paused, with Resume, Finish, and Expand controls">
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/compact-continue.png" width="196" alt="Compact widget after Finish, with Continue, New session (+), and Expand controls">
 </p>
 
 ## First launch
 
-For the portable build, extract the ZIP into a writable folder and run **StudyTimer.exe**. Keep using that same folder so every session goes into the same journal. The app uses the Windows .NET Framework and WPF. It needs no account or external packages.
+If you downloaded the source from GitHub, [build the app](#build-and-test) first. If you have the portable build, extract it into a writable folder. Run **StudyTimer.exe** and keep using that folder so every session goes into the same journal. No account or external packages are required.
 
 If you already use QuietLedger, see **Updating and restoring** below before starting a new copy.
 
 ## Track study time
 
-1. Enter a subject or pick one from the recent list. Finish the open session first if the subject is locked.
+1. Enter a subject or pick one from the recent list. If the widget shows a saved session, choose **New session** to change subjects.
 2. Select **Stopwatch** for open-ended work or **Pomodoro** for timed rounds.
-3. Choose **Start**. Pause for interruptions and resume to add another interval to the same session.
-4. Choose **Finish** to close the session. A session can span days and contain multiple breaks.
+3. Choose **Start**. For a short interruption, use **Pause** and **Resume**. Only active study time counts.
+4. Choose **Finish** to save. The stopwatch saves immediately. Pomodoro first shows your study time and completed rounds. Select **Save and finish** to confirm, or **Keep session** or Esc to return to the previous state.
 
-The ring shows the current minute in Stopwatch mode and progress through the current phase in Pomodoro mode. Choose the sliders beside the mode buttons to set focus and break lengths. Finish the current Pomodoro session before changing its timing.
+## Continue a finished session
 
-### Pomodoro
+Choose **Continue session** on the widget, in the tray menu, or beside the saved entry in **Reports → Sessions**. In compact mode, click **Continue**. The timer immediately resumes the same stopwatch, focus round, or break. The gap stays out of your totals.
 
-The defaults are 25 minutes of focus and a 5-minute break, with a 15-minute break after every fourth focus round. A break starts automatically when the focus countdown ends. A sound and tray notification mark the transition. **Start focus** begins the next round when you are ready. **Skip break** ends a break early and waits for you. Breaks and paused time never enter study totals. Finishing early saves the time already studied.
+<p align="center">
+  <img src="docs/screenshots/confirm-break.png" width="364" alt="Pomodoro finish confirmation showing 25 minutes studied and one completed round">
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/continue-session.png" width="250" alt="Saved five-minute break with Continue session and New session buttons">
+</p>
 
-Pause before switching modes. Switching resets the round count and keeps the study time already recorded. When you exit, the app remembers the open session and any remaining countdown. It reopens paused.
+| What you want to do | Which control to use |
+| --- | --- |
+| Reopen without starting the clock | Right-click the widget or tray icon and choose **Undo finish (reopen paused)**. |
+| Start over with zero rounds | Choose **New session** (**+** in compact mode), select a subject, then press **Start**. Use **Back** before starting if you change your mind. |
+| Return to an open session | Use **Resume** or the compact play button. If the next round is ready, choose **Start focus**. |
 
-### Widget controls
+**If Continue is missing**, switch back to the timer mode you used. Only the last finished timer session can be continued. Starting a new session or changing the saved Pomodoro lengths removes that option. The study time and completed rounds stay in Reports.
+
+## Pomodoro
+
+The defaults are 25 minutes of focus and a 5-minute break, with a 15-minute break after every fourth focus round. Use the sliders beside the mode buttons to adjust these lengths. The ring shows progress through the current phase. In Stopwatch mode it tracks the current minute.
+
+Breaks begin automatically with a sound and tray notification. **Skip break** ends a break early. Choose **Start focus** when you're ready for the next round. Finishing partway through a round saves the time studied without marking the round complete.
+
+Pause before switching modes. Switching modes ends the current countdown and keeps the study time and completed rounds already recorded. When you exit, the app remembers the open session and any remaining countdown. It reopens paused.
+
+## Widget controls
 
 Drag the header or empty background to move the widget. The top controls pin it above other apps, change theme, switch to compact mode, or hide it. In compact mode, select the down arrow to bring the clock back.
 
-Hiding keeps the timer running. Double-click the tray icon to return. Right-click the widget background or tray icon for controls, including **Exit (pause and save)**. The timer pauses on lock, suspend, or a gap of more than five seconds between timer updates. A very busy computer may cause a pause.
+Hiding keeps the timer running. Open QuietLedger again from the taskbar or double-click the tray icon to return. Right-click the widget background or tray icon for controls, including **Exit (pause and save)**. The timer pauses on lock, suspend, or a gap of more than five seconds between timer updates. A very busy computer may cause a pause.
 
 ## Reports
+
+**Sessions** shows completed rounds under the subject. In this example, two study intervals add up to one 25-minute round. **Continue session** returns to the timer and resumes that entry.
+
+<p align="center">
+  <img src="docs/screenshots/continue-report.png" width="746" alt="Weekly Sessions report with a Continue session button beside the Calculus entry">
+</p>
 
 - **Overview** shows time studied, active days, averages, daily goal progress and subject shares. Choose a subject or click a subject row to filter. Daily averages include elapsed dates with no study. The study-day average counts only dates with recorded time. Goal progress always includes all subjects.
 - Click a chart bar to open the corresponding day or month. The journal opens on the latest recorded month if the last session was more than a week ago. Select **Today** to return to the current period.

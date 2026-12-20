@@ -177,16 +177,25 @@ public class Journal:UI {
         Add(Box(Stack(false,Pair(T(months?"Monthly hours":"Daily hours",15,Ink,true),info),grid),Soft,14,17,14));
     }
     void Sessions(){
+        var saved=app.Clock.LastSession;
         Add(Pair(T("Sessions",20,Ink,true),T(H(stats.TotalSeconds)+" studied",16,Ink,true)),Gap(10));
         if(rows.Count==0)Add(Gap(22),Center("No sessions here yet. Choose another period or add time.",14,Dim));
         foreach(var s in D.Sessions.Where(x=>x.Spans.Count>0).OrderByDescending(x=>x.Spans.First().StartUtc)){
             double n=Reports.Split(new[]{s},TimeZoneInfo.Local).Where(Match).Sum(x=>x.Seconds);if(n<=0)continue;
             var a=s.Spans.First().StartUtc.ToLocalTime();var b=s.Spans.Last().EndUtc.ToLocalTime();
             var name=T(s.Subject+(s.Finished?"":"   ·   Open"),15,Ink,true);
-            var note=T(string.IsNullOrWhiteSpace(s.Notes)?s.Spans.Count+" interval"+(s.Spans.Count==1?"":"s"):s.Notes,12,Dim);
+            var detail=string.IsNullOrWhiteSpace(s.Notes)?s.Spans.Count+" interval"+(s.Spans.Count==1?"":"s"):s.Notes;
+            if(s.CompletedRounds>0)detail=s.CompletedRounds+(s.CompletedRounds==1?" round":" rounds")+"   ·   "+detail;
+            var note=T(detail,12,Dim);note.ToolTip=detail;
             var date=Stack(false,T(Date(a,"ddd, d MMM yyyy"),14),T(Date(a,"HH:mm")+" – "+Date(b,b.Date==a.Date?"HH:mm":"d MMM HH:mm"),13,Dim));date.Width=182;
             var duration=T(H(n),16,Ink,true);duration.Width=95;duration.ToolTip=Reports.Duration(n)+" in selected period";
-            var row=Pair(Stack(false,name,note),Stack(true,date,duration,B("Edit",()=>Edit(s),false,false,32)));
+            var actions=Stack(true,date,duration);
+            if(s==saved){
+                actions.Children.Add(B("Continue session",app.ContinueSession,true,false,32));
+                actions.Children.Add(Gap(6));
+            }
+            actions.Children.Add(B("Edit",()=>Edit(s),false,false,32));
+            var row=Pair(Stack(false,name,note),actions);
             row.Background=Brushes.Transparent;row.MouseLeftButtonDown+=(o,e)=>{if(e.ClickCount==2)Edit(s);};
             Add(Rule(),Gap(11),row,Gap(11));
         }

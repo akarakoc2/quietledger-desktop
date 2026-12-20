@@ -80,6 +80,7 @@ public class UI {
             case "pause":path="M7.5,5 V19 M16.5,5 V19";break;
             case "play":path="M7,4 L20,12 7,20 Z";break;
             case "finish":path="M4,12 L10,18 20,6";break;
+            case "undo":path="M9,3 L3,9 9,15 M4,9 H15 A6,6 0 0 1 15,21 H12";break;
             case "report":path="M4,19 V12 M12,19 V4 M20,19 V9";break;
             case "settings":path="M3,7 H7 M13,7 H21 M3,17 H12 M18,17 H21 M13,7 A3,3 0 1 1 7,7 A3,3 0 1 1 13,7 M18,17 A3,3 0 1 1 12,17 A3,3 0 1 1 18,17";break;
             default:path="M5,12 H19 M12,5 V19";break;
@@ -163,7 +164,8 @@ public class Desktop:UI {
     Button toggle,finish;
     Border progress;
     string lastSubject;
-    bool quitting, savingError;
+    bool quitting, savingError, confirmingFinish, resumeAfterPrompt, preparingNew;
+    Session preview;
     public Desktop(Store store):base(store.Data){
         Store=store;Clock=new StudyClock(D);
         lastSubject=Clock.Current!=null?Clock.Current.Subject:D.Sessions.Select(x=>x.Subject).LastOrDefault()??"Study";
@@ -183,10 +185,18 @@ public class Desktop:UI {
         tray.DoubleClick+=(o,e)=>Show();
         var menu=new Forms.ContextMenuStrip();
         menu.Items.Add("Show timer",null,(o,e)=>Show());
-        menu.Items.Add("Start / pause",null,(o,e)=>Toggle());
-        menu.Items.Add("Finish session",null,(o,e)=>Finish());
+        var trayStart=menu.Items.Add("Start / pause",null,(o,e)=>Toggle());
+        var trayFinish=menu.Items.Add("Finish session",null,(o,e)=>Finish());
         menu.Items.Add("Skip break",null,(o,e)=>Skip());
-        menu.Opening+=(o,e)=>{menu.Items[3].Visible=Clock.Resting;menu.Items[2].Enabled=Clock.Current!=null;};
+        var trayContinue=menu.Items.Add("Continue session",null,(o,e)=>ContinueSession());
+        var trayUndo=menu.Items.Add("Undo finish (reopen paused)",null,(o,e)=>Reopen(false));
+        menu.Opening+=(o,e)=>{
+            e.Cancel=confirmingFinish;
+            menu.Items[3].Visible=Clock.Resting;
+            trayStart.Text=preview!=null?"New session":"Start / pause";
+            trayFinish.Enabled=Clock.Current!=null;
+            trayContinue.Visible=trayUndo.Visible=Clock.CanUndoFinish;
+        };
         menu.Items.Add("Reports",null,(o,e)=>OpenJournal());
         menu.Items.Add("Compact / expand",null,(o,e)=>Compact());
         menu.Items.Add("Light / dark",null,(o,e)=>Theme());
@@ -226,16 +236,66 @@ public class Desktop:UI {
             System.Media.SystemSounds.Asterisk.Play();Clock.Signal=null;Build();
         }
     }
-    public void Pause(){Sync();Clock.Pause();Save();Build();}
+    public void Pause(){resumeAfterPrompt=false;Sync();Clock.Pause();Save();Build();}
     public void Toggle(){
+        if(preview!=null){PrepareNew();return;}
         if(Clock.Running){Pause();return;}
         if(subject!=null && !D.Compact && Clock.Current==null)lastSubject=subject.Text.Trim();
         if(string.IsNullOrWhiteSpace(lastSubject)){if(D.Compact)Compact();subject.Focus();return;}
         Clock.Start(lastSubject,DateTime.UtcNow);watch.Restart();Save();Build();
     }
+    void PrepareNew(){
+        preparingNew=true;
+        if(Journal!=null)Journal.Win.Close();
+        if(D.Compact)Compact();else Build();
+        Show();subject.Focus();subject.SelectAll();
+    }
+    public void ContinueSession(){Reopen(true);}
+    void Reopen(bool start){
+        bool reopened=start?Clock.ContinueSession(DateTime.UtcNow):Clock.UndoFinish();
+        if(!reopened)return;
+        if(start)watch.Restart();
+        if(!Save()){Clock.Finish();Build();return;}
+        if(Journal!=null)Journal.Win.Close();
+        Build();
+        Show();
+    }
+    bool ConfirmFinish(){
+        var owner=Journal!=null?Journal.Win:Widget;
+        var rounds=Clock.Current.CompletedRounds;
+        var status=Clock.Resting?Clock.Phase:Clock.Phase+"  ·  Round "+(D.Rounds%4+1)+" of 4";
+        var subject=T(Clock.Current.Subject,16,Ink,true);subject.ToolTip=Clock.Current.Subject;
+        var summary=Stack(false,subject,Gap(5),T(status,14,Dim),Gap(16),
+            Pair(T("Study time",14,Dim),T(Reports.Duration(Clock.Studied),16,Ink,true)),Gap(8),
+            Pair(T("Completed rounds",14,Dim),T(rounds.ToString(),16,Ink,true)));
+        var message=T("Your time and rounds will be saved. Choose Continue session to pick up here or New session to reset the counter to 0.",14);
+        message.TextWrapping=TextWrapping.Wrap;
+        var body=Stack(false,T("Finish this session?",22,Ink,true),Gap(18),Box(summary,Soft,12,16,14),Gap(15),message,Gap(20));
+        var w=Dialog(owner,"Pomodoro",body,408);
+        var keep=B("Keep session",()=>w.DialogResult=false,true,false,40);
+        var end=B("Save and finish",()=>w.DialogResult=true,false,false,40);
+        keep.Margin=new Thickness(0,0,5,0);end.Margin=new Thickness(5,0,0,0);
+        body.Children.Add(Columns(keep,end));
+        w.Loaded+=(o,e)=>keep.Focus();
+        return w.ShowDialog()==true;
+    }
     public void Finish(){
-        if(Clock.Current==null)return;
-        Sync();lastSubject=Clock.Current.Subject;Clock.Finish();Save();Build();
+        if(Clock.Current==null||confirmingFinish)return;
+        Sync();
+        if(D.Pomodoro){
+            resumeAfterPrompt=Clock.Running;
+            Clock.Pause();
+            if(!Save()){resumeAfterPrompt=false;return;}
+            Build();
+            confirmingFinish=true;
+            bool confirmed;
+            try{confirmed=ConfirmFinish();}finally{confirmingFinish=false;}
+            bool resume=resumeAfterPrompt;resumeAfterPrompt=false;
+            if(!confirmed){if(resume)Toggle();return;}
+        }
+        lastSubject=Clock.Current.Subject;Clock.Finish();
+        if(!Save())Clock.UndoFinish();
+        Build();
         if(Journal!=null)Journal.Refresh();
     }
     void Hide(){Save();Widget.Hide();tray.ShowBalloonTip(1800,"QuietLedger","Double-click the tray icon to return.",Forms.ToolTipIcon.Info);}
@@ -257,25 +317,46 @@ public class Desktop:UI {
     void Skip(){Clock.SkipBreak();Save();Build();}
     public void Build(){
         if(subject!=null && subject.IsEnabled)lastSubject=subject.Text.Trim();
-        if(Clock.Current!=null)lastSubject=Clock.Current.Subject;
+        if(Clock.Current!=null){lastSubject=Clock.Current.Subject;preparingNew=false;}
+        preview=preparingNew?null:Clock.LastSession;
+        if(preview!=null)lastSubject=preview.Subject;
         subject=null;Palette();
         bool mini=D.Compact;
         Widget.Width=mini?196:350;Widget.Height=mini?60:466;
         var menu=Menu();Item(menu,"Reports",OpenJournal);Item(menu,"Timer settings",Settings);
+        if(Clock.CanUndoFinish){
+            Item(menu,"Continue session",ContinueSession);
+            Item(menu,"Undo finish (reopen paused)",()=>Reopen(false));
+        }
         if(Clock.Resting)Item(menu,"Skip break",Skip);
         Item(menu,mini?"Expand":"Compact",Compact);Item(menu,"Light / dark",Theme);Item(menu,"Hide",Hide);Item(menu,"Exit (pause and save)",Quit);
         Widget.ContextMenu=menu;
         string label=Clock.Running?"Pause":Clock.Resting?"Resume break":Clock.Current==null?"Start":D.Pomodoro&&Clock.Left==D.FocusMinutes*60?"Start focus":"Resume";
-        toggle=B(mini?(object)Icon(Clock.Running?"pause":"play",Bg,19):Stack(true,Icon(Clock.Running?"pause":"play",Bg),Gap(7),T(label,14,Bg,true)),Toggle,true,false,mini?38:44);
-        finish=B(mini?(object)Icon("finish",Ink,19):Stack(true,Icon("finish",Ink),Gap(7),T("Finish",14,Ink,true)),Finish,false,false,mini?38:44);
-        toggle.ToolTip=label+" · "+Clock.Phase;finish.ToolTip="Finish and save";finish.IsEnabled=Clock.Current!=null;
+        bool saved=preview!=null;
+        bool back=preparingNew&&Clock.CanUndoFinish;
+        if(saved)label="Continue session";
+        var primaryIcon=Icon(Clock.Running?"pause":"play",Bg,mini?19:17);
+        toggle=B(mini?(saved?(object)"Continue":primaryIcon):Stack(true,primaryIcon,Gap(saved?4:7),T(label,saved?13:14,Bg,true)),
+            saved?(Action)ContinueSession:Toggle,true,false,mini?38:44);
+        string finishLabel=saved?"New session":back?"Back":"Finish";
+        var symbol=Icon(saved?"plus":back?"left":"finish",Ink,mini?19:17);
+        finish=B(mini?(object)symbol:Stack(true,symbol,Gap(7),T(finishLabel,14,Ink,true)),()=>{
+            if(saved)PrepareNew();
+            else if(back){preparingNew=false;Build();}
+            else Finish();
+        },false,false,mini?38:44);
+        if(saved)toggle.Padding=finish.Padding=Pad(4,0);
+        toggle.ToolTip=saved?label+" · "+preview.Subject:label+" · "+Clock.Phase;
+        finish.ToolTip=saved?"Choose a subject for a new session":back?"Back to saved session":"Finish and save";
+        finish.IsEnabled=Clock.Current!=null||saved||back;
         System.Windows.Automation.AutomationProperties.SetName(toggle,label);
-        System.Windows.Automation.AutomationProperties.SetName(finish,"Finish session");
+        System.Windows.Automation.AutomationProperties.SetName(finish,saved||back?finishLabel:"Finish session");
         if(mini){
             var grip=new Canvas {Height=38,Width=26,Cursor=Cursors.SizeAll,Background=Brushes.Transparent,ToolTip="Drag to move"};
             for(int i=0;i<6;i++)At(grip,new Ellipse {Width=3,Height=3,Fill=Dim},8+i%2*7,10+i/2*7);
             toggle.Padding=finish.Padding=new Thickness(0);toggle.Width=finish.Width=40;
-            var strip=Stack(true,grip,Gap(9),toggle,Gap(8),finish,Gap(8),I("down","Expand",Compact,false,38));
+            if(saved){toggle.Width=76;finish.Width=34;}
+            var strip=Stack(true,grip,Gap(saved?3:9),toggle,Gap(saved?4:8),finish,Gap(saved?3:8),I("down","Expand",Compact,false,saved?32:38));
             strip.HorizontalAlignment=HorizontalAlignment.Center;strip.VerticalAlignment=VerticalAlignment.Center;
             Widget.Content=Frame(strip);Paint();return;
         }
@@ -286,12 +367,12 @@ public class Desktop:UI {
         var pomo=B("Pomodoro",()=>Switch(true),D.Pomodoro,!D.Pomodoro,32);
         if(Clock.Running){(D.Pomodoro?normal:pomo).IsEnabled=false;(D.Pomodoro?normal:pomo).ToolTip="Pause to change mode";}
         var modes=Pair(Box(Columns(normal,pomo),Soft,10,3,3),I("settings","Pomodoro settings",Settings,false,38));
-        subject=Input(lastSubject);subject.MaxLength=100;subject.IsEnabled=Clock.Current==null;
+        subject=Input(lastSubject);subject.MaxLength=100;subject.IsEnabled=Clock.Current==null&&!saved;
         subject.Background=Brushes.Transparent;subject.Padding=Pad(9,0);
         subject.GotKeyboardFocus+=(o,e)=>((TextBox)o).SelectAll();
         subject.KeyDown+=(o,e)=>{if(e.Key==Key.Enter)Toggle();};
         Button pick=null;pick=I("down","Choose a recent subject",()=>Choices(pick,D.Sessions.AsEnumerable().Reverse().Select(x=>x.Subject).Distinct().DefaultIfEmpty("Study"),x=>subject.Text=x));
-        pick.IsEnabled=Clock.Current==null;
+        pick.IsEnabled=subject.IsEnabled;
         var field=Box(Pair(subject,pick),Surface,9,3,1);
         dial=new Canvas {Width=184,Height=184};
         time=Center("",D.Pomodoro?44:33,Ink,true);System.Windows.Documents.Typography.SetNumeralAlignment(time,FontNumeralAlignment.Tabular);
@@ -317,15 +398,24 @@ public class Desktop:UI {
     DateTime paintedDate;
     public void Paint(){
         paintedDate=DateTime.Today;
-        var elapsed=Clock.Studied;
-        string formatted=D.Pomodoro?((int)Math.Ceiling(Clock.Left)/60).ToString("00")+":"+((int)Math.Ceiling(Clock.Left)%60).ToString("00"):Reports.Duration(elapsed);
-        tray.Text="QuietLedger · "+(Clock.Running?Clock.Phase:Clock.Current==null?"Ready":"Paused")+(D.Compact?"":"  "+formatted);
+        var elapsed=preview==null?Clock.Studied:preview.Seconds;
+        bool savedBreak=preview!=null&&D.Pomodoro&&D.LastFinish.RestSeconds>0;
+        double remaining=preview==null?Clock.Left:savedBreak?D.LastFinish.RestSeconds:D.FocusMinutes*60-D.LastFinish.FocusElapsed;
+        int seconds=(int)Math.Ceiling(remaining);
+        string formatted=D.Pomodoro?(seconds/60).ToString("00")+":"+(seconds%60).ToString("00"):Reports.Duration(elapsed);
+        tray.Text="QuietLedger · "+(preview!=null?"Saved":Clock.Running?Clock.Phase:Clock.Current==null?"Ready":"Paused")+(D.Compact?"":"  "+formatted);
         if(D.Compact)return;
         time.Text=formatted;
         phase.Text=Clock.Current!=null&&!Clock.Running?"Paused":Clock.Phase;
         if(!Clock.Running && D.Pomodoro && !Clock.Resting && D.Rounds>0 && Clock.Left==D.FocusMinutes*60)phase.Text="Ready";
         details.Text=D.Pomodoro?"Round "+(D.Rounds%4+1)+" of 4":Clock.Current==null?"Ready":Clock.Running?"In session":"Resume anytime";
-        double pct=D.Pomodoro?1-Clock.Left/(60*(Clock.Resting?Clock.RestLength:D.FocusMinutes)):(elapsed%60)/60;
+        if(preview!=null){
+            phase.Text=savedBreak?"Saved break":"Session saved";
+            details.Text=!D.Pomodoro?"Stopwatch":savedBreak?preview.CompletedRounds+" completed":
+                "Round "+(preview.CompletedRounds%4+1)+" of 4";
+        }
+        int length=savedBreak?(preview.CompletedRounds%4==0?D.LongMinutes:D.ShortMinutes):Clock.Resting?Clock.RestLength:D.FocusMinutes;
+        double pct=D.Pomodoro?1-remaining/(60*length):(elapsed%60)/60;
         dial.Children.Clear();
         for(int i=0;i<60;i++){
             double a=i*Math.PI/30,x=Math.Sin(a),y=-Math.Cos(a),r=i%5==0?79:84;
@@ -351,6 +441,7 @@ public class Desktop:UI {
                 error.Text="Use 1–180 focus minutes and 1–90 break minutes.";return;}
             if(D.Pomodoro && Clock.Current!=null && (Clock.Running||Clock.Resting || Clock.Left!=D.FocusMinutes*60)){
                 error.Text="Finish this session before changing its timing.";return;}
+            if(D.LastFinish!=null&&!D.LastFinish.Stopwatch&&(D.FocusMinutes!=values[0]||D.ShortMinutes!=values[1]||D.LongMinutes!=values[2]))D.LastFinish=null;
             D.FocusMinutes=values[0];D.ShortMinutes=values[1];D.LongMinutes=values[2];
             if(Save()){Build();w.Close();}
         },true);body.Children.Add(save);w.ShowDialog();
@@ -360,13 +451,17 @@ public class Desktop:UI {
 public static class Program {
     [STAThread] public static void Main(){
         bool first;
-        using(var mutex=new System.Threading.Mutex(true,"Local\\QuietLedgerDesktopV2",out first)){
-            if(!first){MessageBox.Show("QuietLedger is already open. Double-click its tray icon to return.");return;}
+        using(var mutex=new System.Threading.Mutex(true,"Local\\QuietLedgerDesktopV2",out first))
+        using(var show=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,"Local\\QuietLedgerShowV2")){
+            if(!first){show.Set();return;}
             var app=new Application {ShutdownMode=ShutdownMode.OnExplicitShutdown};
             try{
                 var store=new Store(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"data","sessions.json"));
-                new Desktop(store);
-                app.Run();
+                var desktop=new Desktop(store);
+                var listener=System.Threading.ThreadPool.RegisterWaitForSingleObject(show,(state,timedOut)=>{
+                    app.Dispatcher.BeginInvoke((Action)desktop.Show);
+                },null,System.Threading.Timeout.Infinite,false);
+                try{app.Run();}finally{listener.Unregister(null);}
             }catch(Exception e){MessageBox.Show(e.Message,"QuietLedger");}
         }
     }

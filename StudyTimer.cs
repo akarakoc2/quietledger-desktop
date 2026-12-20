@@ -16,11 +16,24 @@ namespace StudyTimer {
 public class SpanEntry { public DateTime StartUtc {get;set;} public DateTime EndUtc {get;set;} }
 public class Session {
  public string Id {get;set;} public string Subject {get;set;} public string Notes {get;set;}
+ public int CompletedRounds {get;set;}
  public bool Finished {get;set;} public List<SpanEntry> Spans {get;set;}
  public Session() { Id=Guid.NewGuid().ToString(); Subject="Study"; Notes=""; Spans=new List<SpanEntry>(); }
  public double Seconds {get { return Spans.Sum(s=>Math.Max(0,(s.EndUtc-s.StartUtc).TotalSeconds)); }}
 }
+// A finish can be reversed without copying or appending any study intervals.
+public class FinishedCycle {
+ public string SessionId {get;set;}
+ public bool Stopwatch {get;set;}
+ public int Rounds {get;set;}
+ public double FocusElapsed {get;set;}
+ public double RestSeconds {get;set;}
+ public int FocusMinutes {get;set;}
+ public int ShortMinutes {get;set;}
+ public int LongMinutes {get;set;}
+}
 public class State {
+ public FinishedCycle LastFinish {get;set;}
  public bool Pomodoro {get;set;}
  public int FocusMinutes {get;set;}
  public int ShortMinutes {get;set;}
@@ -99,8 +112,12 @@ public static class Reports {
 }
 public class Revision { public string SessionId {get;set;} public Session Before {get;set;} public DateTime ChangedUtc {get;set;} }
 public static class Editing {
- public static Session RestoreContent(Session before,Session current){var restored=Copy(before);if(current!=null)restored.Finished=current.Finished;return restored;}
- public static Session Copy(Session s){return new Session {Id=s.Id,Subject=s.Subject,Notes=s.Notes,Finished=s.Finished,Spans=s.Spans.Select(x=>new SpanEntry {StartUtc=x.StartUtc,EndUtc=x.EndUtc}).ToList()};}
+ public static Session RestoreContent(Session before,Session current){
+    var restored=Copy(before);
+    if(current!=null){restored.Finished=current.Finished;restored.CompletedRounds=current.CompletedRounds;}
+    return restored;
+ }
+ public static Session Copy(Session s){return new Session {Id=s.Id,Subject=s.Subject,Notes=s.Notes,Finished=s.Finished,CompletedRounds=s.CompletedRounds,Spans=s.Spans.Select(x=>new SpanEntry {StartUtc=x.StartUtc,EndUtc=x.EndUtc}).ToList()};}
  public static string Validate(Session candidate,IEnumerable<Session> existing){
   if(string.IsNullOrWhiteSpace(candidate.Subject))return "Enter a subject.";
   if(candidate.Spans.Count==0)return "Add at least one study interval.";
@@ -141,6 +158,10 @@ public class StudyClock {
         if(data.ShortMinutes<1 || data.ShortMinutes>90)data.ShortMinutes=5;
         if(data.LongMinutes<1 || data.LongMinutes>90)data.LongMinutes=15;
         if(Current==null || !data.Pomodoro) ResetCycle();
+        else {
+            Current.CompletedRounds=Math.Max(Current.CompletedRounds,data.Rounds);
+            data.Rounds=Current.CompletedRounds;
+        }
         data.FocusBase=Math.Min(Studied,Math.Max(0,data.FocusBase));
         data.RestSeconds=Math.Min(RestLength*60,Math.Max(0,data.RestSeconds));
         if(Left<=0) data.FocusBase=Studied;
@@ -152,12 +173,14 @@ public class StudyClock {
         if(Running || Data.Pomodoro==pomodoro)return;
         Data.Pomodoro=pomodoro;
         ResetCycle();
+        if(pomodoro && Current!=null)Data.Rounds=Current.CompletedRounds;
     }
     public void Start(string subject, DateTime now){
         if(Running)return;
         if(!Resting){
             if(Current==null){
                 if(string.IsNullOrWhiteSpace(subject))throw new ArgumentException("Enter a subject first.");
+                Data.LastFinish=null;
                 Current=new Session {Subject=subject.Trim()};
                 Data.Sessions.Add(Current);
             }
@@ -188,13 +211,51 @@ public class StudyClock {
         double use=Data.Pomodoro ? Math.Min(seconds,Left) : seconds;
         active.EndUtc=active.EndUtc.AddTicks((long)Math.Round(use*TimeSpan.TicksPerSecond));
         if(Data.Pomodoro && Left<0.000001){
-            active=null; Data.Rounds++; Data.FocusBase=Studied;
+            active=null; Data.Rounds++; Current.CompletedRounds++; Data.FocusBase=Studied;
             Data.RestSeconds=RestLength*60-Math.Max(0,seconds-use); Signal="Focus complete. "+Phase+" started.";
         }
+    }
+    public Session LastSession {
+        get {
+            var saved=Data.LastFinish;
+            if(Current!=null || Running || saved==null || saved.Stopwatch==Data.Pomodoro)return null;
+            var session=Data.Sessions.FirstOrDefault(s=>s.Id==saved.SessionId && s.Finished && s.Spans.Count>0);
+            if(session==null || saved.Stopwatch)return session;
+            if(saved.FocusMinutes!=Data.FocusMinutes || saved.ShortMinutes!=Data.ShortMinutes ||
+               saved.LongMinutes!=Data.LongMinutes || saved.Rounds<0 ||
+               !(saved.FocusElapsed>=0 && saved.FocusElapsed<Data.FocusMinutes*60) ||
+               !(saved.RestSeconds>=0 && saved.RestSeconds<=(saved.Rounds%4==0?Data.LongMinutes:Data.ShortMinutes)*60))return null;
+            return session.CompletedRounds>=saved.Rounds && session.Seconds+0.01>=saved.FocusElapsed ? session : null;
+        }
+    }
+    public bool CanUndoFinish {get{return LastSession!=null;}}
+    public bool UndoFinish(){
+        var session=LastSession;
+        if(session==null)return false;
+        var saved=Data.LastFinish;
+        Current=session;
+        Current.Finished=false;
+        Data.Rounds=Data.Pomodoro?session.CompletedRounds:0;
+        Data.FocusBase=Data.Pomodoro?Math.Max(0,Studied-saved.FocusElapsed):0;
+        Data.RestSeconds=Data.Pomodoro?saved.RestSeconds:0;
+        Data.LastFinish=null;
+        Signal=null;
+        return true;
+    }
+    public bool ContinueSession(DateTime now){
+        if(!UndoFinish())return false;
+        Start(Current.Subject,now);
+        return true;
     }
     public void Finish(){
         Pause();
         if(Current!=null){
+            Data.LastFinish=Current.Spans.Count>0 ? new FinishedCycle {
+                Stopwatch=!Data.Pomodoro,
+                SessionId=Current.Id,Rounds=Data.Rounds,FocusElapsed=Math.Max(0,Studied-Data.FocusBase),
+                RestSeconds=Data.RestSeconds,FocusMinutes=Data.FocusMinutes,
+                ShortMinutes=Data.ShortMinutes,LongMinutes=Data.LongMinutes
+            } : null;
             Current.Finished=true;
             if(Current.Spans.Count==0)Data.Sessions.Remove(Current);
             Current=null;
