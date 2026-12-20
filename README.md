@@ -2,6 +2,10 @@
 
 QuietLedger is a movable Windows study timer with a stopwatch, Pomodoro rounds, and reports by date or subject. You can [continue your last session](#continue-a-finished-session) even after closing the app. Your journal stays on your computer.
 
+**[Download QuietLedger for Windows (ZIP)](https://github.com/akarakoc2/quietledger-desktop/releases/latest/download/QuietLedger-Windows.zip)** · [Release notes and checksum](https://github.com/akarakoc2/quietledger-desktop/releases/latest)
+
+Choose **Extract All**, then open **StudyTimer.exe**. No installer or build step is needed.
+
 <p align="center">
   <img src="docs/screenshots/stopwatch.png" width="310" alt="Light stopwatch showing 42 minutes of linear algebra and progress toward a two-hour daily goal">
   &nbsp;&nbsp;
@@ -20,9 +24,13 @@ Want the clock out of sight? Click the up arrow for **compact mode**. Drag the s
 
 ## First launch
 
-If you downloaded the source from GitHub, [build the app](#build-and-test) first. If you have the portable build, extract it into a writable folder. Run **StudyTimer.exe** and keep using that folder so every session goes into the same journal. No account or external packages are required.
+Use Windows with .NET Framework 4.8. The portable app is unsigned, so Windows may show an unknown publisher warning.
 
-If you already use QuietLedger, see **Updating and restoring** below before starting a new copy.
+1. Download **QuietLedger-Windows.zip** from [Releases](https://github.com/akarakoc2/quietledger-desktop/releases/latest). GitHub's **Source code** archives are for developers.
+2. Right-click the ZIP and choose **Extract All**. Pick a private folder you can write to, such as **Documents → QuietLedger**.
+3. Open **StudyTimer.exe** in the extracted folder. Keep using that folder so your journal stays together.
+
+Already tracking time? Follow [Updating and restoring](#updating-and-restoring) to keep your history.
 
 ## Track study time
 
